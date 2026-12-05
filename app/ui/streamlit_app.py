@@ -117,7 +117,57 @@ from app.storage.practicum_store import (
     set_entry_status,
 )
 
-st.set_page_config(page_title="CBC Lesson & SBA Co-Pilot", layout="wide")
+# Baptista branding (2026-12-05): the product was renamed from "CBC Lesson &
+# SBA Co-Pilot" / "Digital TIMEC & TPAD Companion" to "Baptista". This is a
+# cosmetic rename only -- page title, tab icon, sidebar wordmark, and a small
+# font/polish CSS pass. No tab, route, or behaviour below changes.
+_ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
+_FAVICON_PATH = _ASSETS_DIR / "favicon.png"
+
+st.set_page_config(
+    page_title="Baptista",
+    page_icon=str(_FAVICON_PATH) if _FAVICON_PATH.exists() else "🪶",
+    layout="wide",
+)
+
+# Font + light visual polish only -- every selector here is additive (new
+# font-family, radius, border), nothing here removes or overrides Streamlit's
+# own functional styling, so a selector that no longer matches a future
+# Streamlit release just has no effect rather than breaking anything.
+st.markdown(
+    """
+    <style>
+    @import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700&display=swap');
+
+    html, body, [class^="st-"], [class*=" st-"], .stApp,
+    .stButton > button, .stDownloadButton > button,
+    input, textarea, select {
+        font-family: 'Plus Jakarta Sans', 'Source Sans Pro', Arial, sans-serif !important;
+    }
+    h1, h2, h3, h4, h5, h6 {
+        font-family: 'Plus Jakarta Sans', 'Source Sans Pro', Arial, sans-serif !important;
+        font-weight: 700 !important;
+    }
+    .stButton > button, .stDownloadButton > button {
+        border-radius: 8px !important;
+    }
+    section[data-testid="stSidebar"] {
+        border-right: 1px solid #ECE8E0;
+    }
+    /* Streamlit's own icon glyphs (sidebar collapse arrow, button icons, etc.)
+       are rendered via a ligature icon font -- forcing our font onto them
+       would print the literal ligature name instead of the glyph, so they
+       are explicitly exempted from the font override above. */
+    [data-testid="stIconMaterial"] {
+        font-family: "Material Symbols Rounded", "Material Icons" !important;
+    }
+    div[data-testid="stExpander"], div[data-testid="stContainer"] {
+        border-radius: 10px !important;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 @st.cache_resource
@@ -263,9 +313,10 @@ def _render_simulation_transcript(session_detail: dict) -> None:
             )
 
 
-st.title("CBC Lesson & SBA Co-Pilot")
+st.title("Baptista")
 st.caption(
-    "Run a classroom roleplay scenario, log and review practicum entries, or ask a "
+    "The CBC Lesson & SBA Co-Pilot -- run a classroom roleplay scenario, log and "
+    "review practicum entries, or ask a "
     "grounded question about TIMEC rules -- every citation here is checked against "
     "the real KICD/SBA/governance corpus before it's shown."
 )
@@ -306,7 +357,24 @@ if "active_nav" not in st.session_state:
     st.session_state["active_nav"] = _MAIN_NAV_ITEMS[0][1]
 
 with st.sidebar:
-    st.markdown("### CBC Co-Pilot")
+    _got_logo = False
+    if hasattr(st, "logo") and _FAVICON_PATH.exists():
+        try:
+            st.logo(str(_FAVICON_PATH), icon_image=str(_FAVICON_PATH))
+            _got_logo = True
+        except Exception:
+            _got_logo = False
+    if _got_logo:
+        st.markdown("### Baptista")
+    else:
+        # Older Streamlit without st.logo(): fall back to an inline icon
+        # next to the wordmark so the brand mark still shows up somewhere.
+        _logo_col, _name_col = st.columns([1, 4], gap="small")
+        with _logo_col:
+            if _FAVICON_PATH.exists():
+                st.image(str(_FAVICON_PATH), width=32)
+        with _name_col:
+            st.markdown("### Baptista")
     for label, tab in _MAIN_NAV_ITEMS:
         is_active = st.session_state["active_nav"] == tab
         if st.button(
