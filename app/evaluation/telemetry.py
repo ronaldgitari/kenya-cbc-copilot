@@ -387,6 +387,38 @@ def record_process_signal(cur, trainee_id: str, blocker_text: str, categories: l
     return str(cur.fetchone()[0])
 
 
+def get_reported_blockers(cur, limit: int = 100) -> list[dict]:
+    """Read-only counterpart to record_process_signal() -- Process-dimension
+    transfer blockers trainees have reported, most recent first, joined
+    against users for display. Added because these were write-only until
+    now: recorded into evaluation_telemetry on submission, but nothing read
+    them back for a mentor or admin to actually see (2026-12-05 request)."""
+    cur.execute(
+        """
+        SELECT et.id, et.user_id, u.full_name, u.role, et.transfer_blocker, et.recorded_at
+        FROM evaluation_telemetry et
+        JOIN users u ON u.id = et.user_id
+        WHERE et.kraiger_dimension = 'process'
+        ORDER BY et.recorded_at DESC
+        LIMIT %s
+        """,
+        (limit,),
+    )
+    out = []
+    for r in cur.fetchall():
+        payload = r[4] or {}
+        out.append({
+            "id": str(r[0]),
+            "trainee_id": str(r[1]),
+            "trainee_name": r[2],
+            "trainee_role": r[3],
+            "categories": payload.get("categories", []),
+            "text": payload.get("text", ""),
+            "recorded_at": r[5],
+        })
+    return out
+
+
 def record_affective_feedback(cur, lesson_plan_id: str, confidence: int, comment: str = "") -> str:
     """Records a teacher's self-reported confidence (1-5) as a new
     'affective'/'self_reported_confidence' signal row, with the comment (if

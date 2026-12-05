@@ -82,6 +82,7 @@ from app.authoring.tpad_coach import (
 )
 from app.config import load_config
 from app.evaluation.telemetry import (
+    get_reported_blockers,
     record_context_signal,
     record_input_signal,
     record_process_signal,
@@ -281,20 +282,52 @@ st.caption(
 # The collapse behaviour asked for ("a minimize icon to hide them") is
 # Streamlit's own built-in sidebar chevron -- it already collapses whatever
 # is placed in st.sidebar, so nothing custom is needed to get that.
-_NAV_ITEMS = ["🎭 Classroom Simulator", "📔 Practicum Logbook", "📜 Ask about TIMEC rules"]
-_NAV_LABEL_TO_TAB = {
-    "🎭 Classroom Simulator": "Classroom Simulator",
-    "📔 Practicum Logbook": "Practicum Logbook",
-    "📜 Ask about TIMEC rules": "Ask about TIMEC rules",
-}
+#
+# Nav is button-based rather than a single st.radio group so that the
+# mentor/management items below can sit in their own bordered container,
+# visually separated from the other three by a divider (2026-12-05 request)
+# -- a single st.radio can't give a subset of its own options a different
+# border. "Reported Blockers" sits as its own item directly below
+# "Unassigned Submissions" in that box (2026-12-05 request, split out of
+# what was briefly a sub-tab inside it); "Blocker Insights" is the
+# management-facing aggregate dashboard over the same reported-blocker data.
+_MAIN_NAV_ITEMS = [
+    ("🎭 Classroom Simulator", "Classroom Simulator"),
+    ("📔 Practicum Logbook", "Practicum Logbook"),
+    ("📜 Ask about TIMEC rules", "Ask about TIMEC rules"),
+]
+_SECONDARY_NAV_ITEMS = [
+    ("📥 Unassigned Submissions", "Unassigned Submissions"),
+    ("📣 Reported Blockers", "Reported Blockers"),
+    ("📊 Blocker Insights", "Blocker Insights"),
+]
+
+if "active_nav" not in st.session_state:
+    st.session_state["active_nav"] = _MAIN_NAV_ITEMS[0][1]
 
 with st.sidebar:
     st.markdown("### CBC Co-Pilot")
-    nav_choice = st.radio(
-        "Go to", _NAV_ITEMS, label_visibility="collapsed", key="nav_choice",
-    )
+    for label, tab in _MAIN_NAV_ITEMS:
+        is_active = st.session_state["active_nav"] == tab
+        if st.button(
+            label, key=f"nav_btn_{tab}", use_container_width=True,
+            type="primary" if is_active else "secondary",
+        ):
+            st.session_state["active_nav"] = tab
+            st.rerun()
 
-selected = _NAV_LABEL_TO_TAB[nav_choice]
+    st.divider()
+    with st.container(border=True):
+        for label, tab in _SECONDARY_NAV_ITEMS:
+            is_active = st.session_state["active_nav"] == tab
+            if st.button(
+                label, key=f"nav_btn_{tab}", use_container_width=True,
+                type="primary" if is_active else "secondary",
+            ):
+                st.session_state["active_nav"] = tab
+                st.rerun()
+
+selected = st.session_state["active_nav"]
 
 if selected == "Draft a section":
     st.subheader("Draft a grounded lesson-plan section")
@@ -940,6 +973,142 @@ if selected == "Classroom Simulator":
                         st.session_state.pop("sim_session", None)
                         st.rerun()
 
+def _render_unassigned_mentor_gate() -> str | None:
+    """Shared name-entry gate for the "Unassigned Submissions" and "Reported
+    Blockers" pages -- they're grouped together in the same sidebar tile, so
+    entering a name on either one carries over to the other, but NOT to
+    Practicum Logbook -> Mentor (a separate, unrelated page -- see that
+    section's own note on why its identity is kept decoupled). Returns the
+    mentor id, or None if no name has been committed yet (caller should show
+    its own "enter your name" prompt in that case)."""
+    mcol1 = st.columns(1)[0]
+    with mcol1:
+        unassigned_mentor_name = st.text_input("Your name", key="lb_unassigned_mentor_name")
+    if st.button("View queue", key="lb_unassigned_mentor_go") and unassigned_mentor_name:
+        with _cursor() as cur:
+            st.session_state["lb_unassigned_mentor_id"] = get_or_create_teacher(
+                cur, unassigned_mentor_name, role="mentor",
+            )
+    return st.session_state.get("lb_unassigned_mentor_id")
+
+
+if selected == "Unassigned Submissions":
+    st.subheader("Unassigned Submissions")
+    st.caption(
+        "Practicum logbook entries nobody has picked up yet -- the mentor review queue. Your name "
+        "here is asked separately from Practicum Logbook -> Mentor, so this page (like that one) "
+        "stays blank until it's entered here; it's shared with the Reported Blockers page right "
+        "below, since both sit in the same group."
+    )
+
+    lb_mentor_id = _render_unassigned_mentor_gate()
+    if lb_mentor_id is None:
+        st.info("Enter your name above to view unassigned submissions.")
+    else:
+        with _cursor() as cur:
+            unassigned = get_unassigned_entries(cur, status="submitted")
+        st.markdown(f"##### Unassigned submissions ({len(unassigned)})")
+        if not unassigned:
+            st.caption("No unassigned submissions.")
+        for entry in unassigned:
+            with st.container(border=True):
+                title_line = f"**[{entry['entry_type']}] {entry['title']}**"
+                if _is_overdue(entry["submitted_at"]):
+                    title_line += "&nbsp;&nbsp;:red[**OVERDUE**]"
+                st.markdown(title_line)
+                st.caption(
+                    f"Submitted by {entry['trainee_name']} ({entry['trainee_role']}) on "
+                    f"{_format_timestamp(entry['submitted_at'])}"
+                )
+                if st.button("Assign to me", key=f"lb_assign_{entry['id']}"):
+                    with _cursor() as cur:
+                        assign_mentor(cur, entry["id"], lb_mentor_id)
+                    st.rerun()
+
+if selected == "Reported Blockers":
+    st.subheader("Reported Blockers")
+    st.caption(
+        "Holton/CIPP Process signals -- environmental blockers trainees have reported (class size, "
+        "missing resources, workload, etc.). Read-only; there's nothing to action here directly. "
+        "Shares its name gate with Unassigned Submissions above."
+    )
+
+    lb_mentor_id = _render_unassigned_mentor_gate()
+    if lb_mentor_id is None:
+        st.info("Enter your name above to view reported blockers.")
+    else:
+        with _cursor() as cur:
+            blockers = get_reported_blockers(cur, limit=50)
+        st.markdown(f"##### Reported blockers ({len(blockers)})")
+        if not blockers:
+            st.caption("No blockers reported yet.")
+        for b in blockers:
+            with st.container(border=True):
+                categories = ", ".join(b["categories"]) if b["categories"] else "Uncategorized"
+                st.markdown(f"**{b['trainee_name']}** ({b['trainee_role']}) -- *{categories}*")
+                st.write(b["text"])
+                st.caption(_format_timestamp(b["recorded_at"]))
+
+if selected == "Blocker Insights":
+    st.subheader("Blocker Insights")
+    st.caption(
+        "Aggregate view over every reported blocker, for a programme-level read rather than a "
+        "case-by-case one -- no name gate, nothing actionable here, just the pattern across "
+        "trainees. See Reported Blockers for the raw, per-entry list this is built from."
+    )
+
+    with _cursor() as cur:
+        all_blockers = get_reported_blockers(cur, limit=2000)
+
+    if not all_blockers:
+        st.caption("No blockers reported yet -- nothing to analyse.")
+    else:
+        unique_trainees = {b["trainee_id"] for b in all_blockers}
+        mcol1, mcol2 = st.columns(2)
+        with mcol1:
+            st.metric("Total blockers reported", len(all_blockers))
+        with mcol2:
+            st.metric("Trainees who've reported one", len(unique_trainees))
+
+        category_counts: dict[str, int] = {}
+        for b in all_blockers:
+            cats = b["categories"] or ["Uncategorized"]
+            for c in cats:
+                category_counts[c] = category_counts.get(c, 0) + 1
+
+        role_counts: dict[str, int] = {}
+        for b in all_blockers:
+            role_counts[b["trainee_role"]] = role_counts.get(b["trainee_role"], 0) + 1
+
+        trend_counts: dict[str, int] = {}
+        for b in all_blockers:
+            day = b["recorded_at"].strftime("%Y-%m-%d") if b["recorded_at"] else "unknown"
+            trend_counts[day] = trend_counts.get(day, 0) + 1
+        trend_counts = dict(sorted(trend_counts.items()))
+
+        reporter_counts: dict[str, int] = {}
+        for b in all_blockers:
+            reporter_counts[f"{b['trainee_name']} ({b['trainee_role']})"] = (
+                reporter_counts.get(f"{b['trainee_name']} ({b['trainee_role']})", 0) + 1
+            )
+        top_reporters = sorted(reporter_counts.items(), key=lambda kv: kv[1], reverse=True)[:5]
+
+        st.markdown("##### By category")
+        st.caption("A single blocker can carry more than one category, so these can sum to more than the total.")
+        st.bar_chart(category_counts)
+
+        ccol1, ccol2 = st.columns(2)
+        with ccol1:
+            st.markdown("##### By trainee role")
+            st.bar_chart(role_counts)
+        with ccol2:
+            st.markdown("##### Reported over time")
+            st.line_chart(trend_counts)
+
+        st.markdown("##### Trainees reporting the most blockers")
+        if top_reporters:
+            st.table({"Trainee": [t for t, _ in top_reporters], "Reports": [c for _, c in top_reporters]})
+
 if selected == "Practicum Logbook":
     st.subheader("Practicum Logbook")
     st.caption(
@@ -982,23 +1151,36 @@ if selected == "Practicum Logbook":
             with st.expander("Report a blocker (class size, missing resources, workload, etc.)"):
                 st.caption(
                     "Holton/CIPP Process signal: anything getting in the way of applying what you've "
-                    "learned. This is separate from a logbook entry -- it isn't reviewed by a mentor, "
-                    "it's just recorded so patterns across trainees can be seen later."
+                    "learned. This is separate from a logbook entry -- it isn't reviewed or actioned "
+                    "like one, but mentors and programme admins can see it (under Reported Blockers / "
+                    "Blocker Insights) so patterns across trainees can be seen and followed up on."
                 )
-                blocker_categories = st.multiselect(
-                    "Category (optional)",
-                    ["Class size", "Missing resources", "Workload", "Scheduling/time", "Other"],
-                    key="lb_blocker_categories",
-                )
-                blocker_text = st.text_area("What's getting in the way?", key="lb_blocker_text")
-                if st.button("Report blocker", key="lb_blocker_submit") and blocker_text:
+                # st.form(..., clear_on_submit=True) instead of loose widgets +
+                # manual del/session_state surgery -- deleting a widget's
+                # session_state key by hand (what this used to do) turned out
+                # not to reliably clear a multiselect in practice. A form is
+                # Streamlit's own built-in mechanism for "reset these inputs
+                # on submit", so it's what's actually reliable here.
+                with st.form("lb_blocker_form", clear_on_submit=True):
+                    blocker_categories = st.multiselect(
+                        "Category (optional)",
+                        ["Class size", "Missing resources", "Workload", "Scheduling/time", "Other"],
+                        key="lb_blocker_categories",
+                    )
+                    blocker_text = st.text_area("What's getting in the way?", key="lb_blocker_text")
+                    blocker_submitted = st.form_submit_button("Report blocker")
+
+                if blocker_submitted and blocker_text:
                     try:
                         with _cursor() as cur:
                             record_process_signal(cur, lb_trainee_id, blocker_text, blocker_categories)
                     except Exception as exc:
                         st.warning(f"Blocker wasn't recorded ({type(exc).__name__}).")
                     else:
-                        st.success("Recorded -- thank you.")
+                        # st.toast(), not st.success() -- it's the one message
+                        # type Streamlit keeps visible across the st.rerun()
+                        # right after it, which a plain success message isn't.
+                        st.toast("Blocker reported -- thank you.", icon="✅")
                         st.rerun()
 
             def _render_trainee_entry(entry: dict) -> None:
@@ -1052,26 +1234,14 @@ if selected == "Practicum Logbook":
         if lb_mentor_id is None:
             st.info("Enter your name above to view the review queue.")
         else:
-            with _cursor() as cur:
-                unassigned = get_unassigned_entries(cur, status="submitted")
-            st.markdown(f"##### Unassigned submissions ({len(unassigned)})")
-            if not unassigned:
-                st.caption("No unassigned submissions.")
-            for entry in unassigned:
-                with st.container(border=True):
-                    title_line = f"**[{entry['entry_type']}] {entry['title']}**"
-                    if _is_overdue(entry["submitted_at"]):
-                        title_line += "&nbsp;&nbsp;:red[**OVERDUE**]"
-                    st.markdown(title_line)
-                    st.caption(
-                        f"Submitted by {entry['trainee_name']} ({entry['trainee_role']}) on "
-                        f"{_format_timestamp(entry['submitted_at'])}"
-                    )
-                    if st.button("Assign to me", key=f"lb_assign_{entry['id']}"):
-                        with _cursor() as cur:
-                            assign_mentor(cur, entry["id"], lb_mentor_id)
-                        st.rerun()
-
+            # Picking up unassigned entries now happens on its own sidebar tab
+            # ("Unassigned Submissions") rather than inside this Mentor
+            # sub-view -- keeps the thing a mentor checks most often one click
+            # away instead of nested two levels deep (Practicum Logbook ->
+            # Mentor). That tab asks for the mentor's name separately
+            # (lb_unassigned_mentor_id, not lb_mentor_id) so this page stays
+            # blank until its own name field is committed here too, rather
+            # than inheriting an identity already entered on that other tab.
             st.markdown("##### Your assigned entries (awaiting your review)")
             with _cursor() as cur:
                 all_assigned = get_entries_for_mentor(cur, mentor_id=lb_mentor_id, limit=200)
