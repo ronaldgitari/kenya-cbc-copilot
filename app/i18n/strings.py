@@ -10,14 +10,25 @@ translation for `key` when it's Kiswahili -- falling back to `english_text`
 itself if a key isn't in SW_STRINGS yet, so a string nobody's translated here
 yet never breaks the page, it just stays in English until it's added.
 
-Coverage, deliberately scoped (2026-12-05): every reachable tab's header/
-caption, the sidebar nav labels, the Home hero, and the language toggle
-itself, plus full widget-level coverage for the two tabs where a trainee
-actually converses with the AI (Classroom Simulator, Ask about TIMEC rules).
-Practicum Logbook / Unassigned Submissions / Reported Blockers / Blocker
-Insights get header+caption only for now -- their own internal widget labels
-stay English until a follow-up pass, since this is mostly mentor/admin
-read-views rather than trainee-facing AI interaction.
+Coverage (2026-12-05, extended to full depth on every reachable tab): every
+reachable tab's own widgets -- headers, captions, buttons, labels, status/
+warning/info messages -- plus the sidebar nav, Home hero, and the language
+toggle itself.
+
+Deliberately LEFT UNTRANSLATED, by design, not oversight:
+  - Blocker categories (the multiselect options in Practicum Logbook's
+    "Report a blocker" form, e.g. "Class size", "Missing resources"): these
+    values are STORED in the database and later aggregated/charted on the
+    Blocker Insights page (category_counts). Translating the options shown
+    would mean the stored value itself changes with whichever language was
+    active when a trainee submitted the form, silently fragmenting the
+    aggregate counts into English and Kiswahili buckets for what's actually
+    the same category. Same reasoning as leaving classroom-simulator
+    scenario titles/descriptions untranslated (seeded data, not UI chrome).
+  - entry_type values (e.g. "general_note", "simulation_transcript") and
+    status values (e.g. "submitted", "reviewed", "needs_revision") shown
+    inline in a few f-string labels -- these are internal state names rather
+    than prose, same reasoning as the blocker categories above.
 """
 
 SW_STRINGS: dict[str, str] = {
@@ -98,7 +109,16 @@ SW_STRINGS: dict[str, str] = {
     ),
     "timec.your_question": "Swali lako",
     "timec.your_question_placeholder": "mfano \"Muda wangu wa majaribio ni upi nikiwa kwenye mkataba?\"",
+    "timec.advanced": "Mipangilio ya Ziada",
+    "timec.restrict_instrument": "Zuia kwa hati moja (si lazima)",
+    "timec.any_instrument": "(yoyote)",
+    "timec.allow_superseded": (
+        "Ruhusu kunukuu sheria iliyobadilishwa (kwa swali la kihistoria pekee, mfano \"kanuni ya zamani "
+        "ilisema nini kabla ya marekebisho ya 2026?\")"
+    ),
+    "timec.top_k": "Idadi ya nukuu za kutumia",
     "timec.ask": "Uliza",
+    "timec.checking_corpus": "Inaangalia hifadhidata ya sheria...",
     "timec.grounded_success": "Ina uthibitisho (imepita jaribio la {attempts})",
     "timec.grounded_error": (
         "Sijapata jibu lenye uthibitisho kwa hili katika hifadhidata ya sheria -- jaribu kuuliza "
@@ -140,4 +160,129 @@ SW_STRINGS: dict[str, str] = {
         "ukaguzi. Hakuna kipimo maalum nyuma ya hili -- hali ni alama rahisi tu ya hatua ya "
         "ukaguzi ambayo mshauri huweka baada ya kusoma kingizo."
     ),
+
+    # -- shared, reused across several pages --
+    "common.your_name": "Jina lako",
+    "common.your_role": "Wadhifa wako",
+    "common.uncategorized": "Haijaainishwa",
+    "common.post": "Tuma",
+    "common.add_comment": "Ongeza maoni",
+    "common.view_transcript": "Tazama manukuu",
+
+    # -- Ask about TIMEC rules: Advanced section --
+    "timec.advanced": "Mipangilio ya Ziada",
+    "timec.restrict_instrument": "Punguza kwa hati moja (si lazima)",
+    "timec.allow_superseded": (
+        "Ruhusu kunukuu sheria iliyobadilishwa (kwa swali la kihistoria tu, mfano \"sheria ya "
+        "zamani ilisemaje kabla ya marekebisho ya 2026?\")"
+    ),
+    "timec.excerpts_to_use": "Idadi ya nukuu za sheria zitakazotumika",
+
+    # -- shared citation-clause rendering (_render_citation_clauses) --
+    "citation.could_not_look_up": "⚠️ `{code}` -- haikuweza kutafutwa (huenda iliondolewa kwenye hifadhidata).",
+    "citation.superseded_replaced_by": "IMEBADILISHWA, imebadilishwa na {code}",
+    "citation.superseded": "IMEBADILISHWA",
+    "citation.partial_amendment": "MAREKEBISHO YA SEHEMU -- si maandishi kamili ya kanuni inayohusika",
+
+    # -- shared simulation-transcript rendering (_render_simulation_transcript) --
+    "shared.reflective_feedback_trainee": "Maoni ya kutafakari (kwa mwanafunzi)",
+    "shared.mentor_remarks_header": "Maoni ya mshauri",
+    "shared.mentor_remarks_short_caption": (
+        "Maelezo yasiyo rasmi ya ukaguzi wa vitendo, si alama au tathmini rasmi ya TSC/TTC/DTE. "
+        "Rejeleo, zinapokuwepo, huthibitishwa dhidi ya hifadhidata halisi ya Kanuni za "
+        "Udhibiti/Maadili."
+    ),
+    "shared.citation_unverified_short": (
+        "Rejeleo hapa halikuweza kuthibitishwa hata baada ya jaribio la pili -- lichukulie kama "
+        "lisilothibitishwa."
+    ),
+
+    # -- Unassigned Submissions --
+    "gate.view_queue": "Tazama foleni",
+    "unassigned.enter_name": "Weka jina lako hapo juu ili kuona mawasilisho yasiyogawiwa.",
+    "unassigned.count_header": "Mawasilisho yasiyogawiwa ({count})",
+    "unassigned.none": "Hakuna mawasilisho yasiyogawiwa.",
+    "unassigned.overdue_tag": "IMECHELEWA",
+    "unassigned.submitted_by": "Iliwasilishwa na {name} ({role}) tarehe {date}",
+    "unassigned.assign_to_me": "Nipe mimi",
+
+    # -- Reported Blockers --
+    "reported_blockers.enter_name": "Weka jina lako hapo juu ili kuona vikwazo vilivyoripotiwa.",
+    "reported_blockers.count_header": "Vikwazo vilivyoripotiwa ({count})",
+    "reported_blockers.none": "Hakuna kikwazo kilichoripotiwa bado.",
+
+    # -- Blocker Insights --
+    "blocker_insights.none": "Hakuna kikwazo kilichoripotiwa bado -- hakuna cha kuchambua.",
+    "blocker_insights.total_metric": "Jumla ya vikwazo vilivyoripotiwa",
+    "blocker_insights.unique_trainees_metric": "Wanafunzi waliotoa ripoti angalau moja",
+    "blocker_insights.by_category": "Kwa jamii",
+    "blocker_insights.by_category_caption": (
+        "Kikwazo kimoja kinaweza kuwa na jamii zaidi ya moja, kwa hivyo jumla hii inaweza kuzidi "
+        "jumla kuu."
+    ),
+    "blocker_insights.by_role": "Kwa wadhifa wa mwanafunzi",
+    "blocker_insights.over_time": "Ripoti kwa Wakati",
+    "blocker_insights.top_reporters": "Wanafunzi Waliotoa Ripoti Nyingi Zaidi",
+    "blocker_insights.table_trainee_col": "Mwanafunzi",
+    "blocker_insights.table_reports_col": "Ripoti",
+
+    # -- Practicum Logbook --
+    "logbook.i_am_a": "Mimi ni...",
+    "logbook.role_trainee": "Mwanafunzi",
+    "logbook.role_mentor": "Mshauri",
+    "logbook.role_admin": "Msimamizi",
+    "logbook.view_my_logbook": "Tazama kumbukumbu yangu",
+    "logbook.enter_name_role": "Weka jina na wadhifa wako hapo juu ili kuona kumbukumbu yako.",
+    "logbook.add_general_note_expander": "Ongeza dokezo la jumla",
+    "logbook.title_label": "Kichwa",
+    "logbook.note_label": "Dokezo",
+    "logbook.add_note_button": "Ongeza dokezo",
+    "logbook.note_added": "Dokezo limeongezwa.",
+    "logbook.report_blocker_expander": (
+        "Ripoti kikwazo (idadi kubwa ya darasa, ukosefu wa rasilimali, mzigo wa kazi, n.k.)"
+    ),
+    "logbook.report_blocker_caption": (
+        "Ishara ya Mchakato wa Holton/CIPP: chochote kinachozuia kutumia ulichojifunza. Hii ni "
+        "tofauti na kingizo cha kumbukumbu -- hakikaguliwi wala kuchukuliwa hatua kama kingizo, "
+        "lakini washauri na wasimamizi wa programu wanaweza kukiona (chini ya Vikwazo "
+        "Vilivyoripotiwa / Uchambuzi wa Vikwazo) ili mielekeo miongoni mwa wanafunzi ionekane na "
+        "ifuatiliwe."
+    ),
+    "logbook.category_optional": "Jamii (si lazima)",
+    "logbook.blocker_text_label": "Ni nini kinachokuzuia?",
+    "logbook.report_blocker_button": "Ripoti kikwazo",
+    "logbook.blocker_not_recorded": "Kikwazo hakikuhifadhiwa ({exc}).",
+    "logbook.blocker_reported_toast": "Kikwazo kimeripotiwa -- asante.",
+    "logbook.pending_review": "Inasubiri Ukaguzi",
+    "logbook.nothing_pending": "Hakuna kinachosubiri.",
+    "logbook.reviewed": "Zilizokaguliwa",
+    "logbook.nothing_reviewed_yet": "Hakuna kilichokaguliwa bado.",
+    "logbook.view_my_queue": "Tazama foleni yangu",
+    "logbook.enter_name_queue": "Weka jina lako hapo juu ili kuona foleni ya ukaguzi.",
+    "logbook.assigned_header": "Maingizo Uliyopewa (yanasubiri ukaguzi wako)",
+    "logbook.nothing_assigned": "Hakuna ulichopewa bado.",
+    "logbook.mark_reviewed": "Weka kama Imekaguliwa",
+    "logbook.needs_revision": "Inahitaji Marekebisho",
+    "logbook.review_signal_warning": (
+        "Ukaguzi umehifadhiwa, lakini ishara ya tathmini haikurekodiwa ({exc}). Si tatizo kwa "
+        "ukaguzi wenyewe."
+    ),
+    "logbook.recent_activity_header": "Shughuli za Hivi Karibuni (ukaguzi wako 10 wa mwisho)",
+    "logbook.recent_activity_caption": (
+        "Historia ya kusoma tu -- ukishaweka kingizo kama kimekaguliwa au kinahitaji marekebisho, "
+        "huhamia hapa badala ya kubaki kwenye foleni inayoendelea hapo juu. Hakuna kinachofutwa; "
+        "rekodi kamili inabaki kupatikana chini ya Msimamizi."
+    ),
+    "logbook.view_audit_log_button": "Tazama Rekodi Kamili",
+    "logbook.enter_name_audit": "Weka jina lako hapo juu ili kuona kumbukumbu kamili ya mafunzo.",
+    "logbook.admin_caption": (
+        "Mtazamo kamili, usiochujwa wa kila mwanafunzi na mshauri -- kwa usimamizi wa programu, "
+        "si ukaguzi wa kila siku. Washauri huona ukaguzi wao 10 wa mwisho hapo juu badala yake; "
+        "hii ndiyo rekodi kamili nyuma ya hiyo."
+    ),
+    "logbook.all_pending_header": "Zote Zinazosubiri ({count})",
+    "logbook.nothing_pending_programme": "Hakuna kinachosubiri katika programu nzima.",
+    "logbook.all_committed_header": "Zote Zilizokamilika ({count})",
+    "logbook.nothing_committed_programme": "Hakuna kilichokamilika katika programu nzima bado.",
+    "logbook.submitted_on": "Iliwasilishwa {date}",
 }

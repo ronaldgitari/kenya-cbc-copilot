@@ -337,14 +337,22 @@ def _render_citation_clauses(codes: list[str]) -> None:
             is_schedule = "-SCH" in code
             node = get_schedule_by_code(cur, code) if is_schedule else get_provision_by_code(cur, code)
         if node is None:
-            st.caption(f"⚠️ `{code}` -- could not be looked up (may have been removed from the corpus).")
+            st.caption(
+                _t("citation.could_not_look_up",
+                   "⚠️ `{code}` -- could not be looked up (may have been removed from the corpus).")
+                .format(code=code)
+            )
             continue
         flags = []
         if node.get("status") == "superseded":
-            flags.append(f"SUPERSEDED, replaced by {node['replacement_citation_code']}"
-                         if node.get("replacement_citation_code") else "SUPERSEDED")
+            flags.append(
+                _t("citation.superseded_replaced_by", "SUPERSEDED, replaced by {code}")
+                .format(code=node["replacement_citation_code"])
+                if node.get("replacement_citation_code") else _t("citation.superseded", "SUPERSEDED")
+            )
         if node.get("is_partial_amendment"):
-            flags.append("PARTIAL AMENDMENT -- not the full text of the regulation it touches")
+            flags.append(_t("citation.partial_amendment",
+                             "PARTIAL AMENDMENT -- not the full text of the regulation it touches"))
         flag_str = f"  ⚠️ {', '.join(flags)}" if flags else ""
         title = node.get("margin_title") or (f"{node.get('schedule_ordinal', '')} Schedule" if is_schedule else "")
         with st.expander(f"📖 {code} -- {title}{flag_str}"):
@@ -367,24 +375,25 @@ def _render_simulation_transcript(session_detail: dict) -> None:
     for turn in session_detail["transcript"]:
         st.markdown(f"**{turn.role}:** {turn.text}")
     if session_detail["feedback_text"]:
-        st.markdown("###### Reflective feedback (trainee-facing)")
+        st.markdown(f"###### {_t('shared.reflective_feedback_trainee', 'Reflective feedback (trainee-facing)')}")
         st.info(session_detail["feedback_text"])
     if session_detail["mentor_remarks"]:
-        st.markdown("###### Mentor remarks")
-        st.caption(
+        st.markdown(f"###### {_t('shared.mentor_remarks_header', 'Mentor remarks')}")
+        st.caption(_t("shared.mentor_remarks_short_caption",
             "Informal practice-review notes, not a score or an official TSC/TTC/DTE assessment. Citations, "
             "where present, are verified against the real Code of Regulations/Conduct corpus."
-        )
+        ))
         st.write(session_detail["mentor_remarks"])
         if session_detail["mentor_remarks_citations"]:
-            st.caption("Verified citations -- expand to read the clause word-for-word:")
+            st.caption(_t("cs.mentor_remarks_citations_caption",
+                          "Verified citations -- expand to read the clause word-for-word:"))
             _render_citation_clauses(session_detail["mentor_remarks_citations"])
         else:
-            st.caption("No governance citations applied to this scenario.")
+            st.caption(_t("cs.mentor_remarks_no_citations", "No governance citations applied to this scenario."))
         if session_detail["mentor_remarks_grounded"] is False:
-            st.warning(
+            st.warning(_t("shared.citation_unverified_short",
                 "A citation here could not be verified even after a retry -- treat this as unverified."
-            )
+            ))
 
 
 # Left-hand vertical nav (Claude-UI-style), replacing the old horizontal
@@ -723,20 +732,26 @@ if selected == "Ask about TIMEC rules":
         key="timec_query",
     )
 
-    with st.expander("Advanced"):
+    with st.expander(_t("timec.advanced", "Advanced")):
+        # Options are real instrument short-names used elsewhere in the
+        # codebase (instrument_short_name filter) -- left untranslated, same
+        # reasoning as blocker categories in strings.py's docstring: a code,
+        # not prose.
         timec_instrument = st.selectbox(
-            "Restrict to one instrument (optional)",
+            _t("timec.restrict_instrument", "Restrict to one instrument (optional)"),
             ["(any)", "CORT_2015", "CCE_2015", "CORT_AMEND_2026"],
             key="timec_instrument",
         )
         timec_allow_superseded = st.checkbox(
-            "Allow citing superseded law (only for a deliberately historical question, "
-            "e.g. \"what did the old rule say before the 2026 amendment?\")",
+            _t("timec.allow_superseded",
+               "Allow citing superseded law (only for a deliberately historical question, "
+               "e.g. \"what did the old rule say before the 2026 amendment?\")"),
             value=False,
             key="timec_allow_superseded",
         )
         timec_top_k = st.number_input(
-            "Governance excerpts to use", min_value=1, max_value=10, value=5, key="timec_top_k"
+            _t("timec.excerpts_to_use", "Governance excerpts to use"),
+            min_value=1, max_value=10, value=5, key="timec_top_k",
         )
 
     if st.button(_t("timec.ask", "Ask"), type="primary") and timec_query:
@@ -1221,8 +1236,9 @@ def _render_unassigned_mentor_gate() -> str | None:
     its own "enter your name" prompt in that case)."""
     mcol1 = st.columns(1)[0]
     with mcol1:
-        unassigned_mentor_name = st.text_input("Your name", key="lb_unassigned_mentor_name")
-    if st.button("View queue", key="lb_unassigned_mentor_go") and unassigned_mentor_name:
+        unassigned_mentor_name = st.text_input(_t("common.your_name", "Your name"),
+                                                key="lb_unassigned_mentor_name")
+    if st.button(_t("gate.view_queue", "View queue"), key="lb_unassigned_mentor_go") and unassigned_mentor_name:
         with _cursor() as cur:
             st.session_state["lb_unassigned_mentor_id"] = get_or_create_teacher(
                 cur, unassigned_mentor_name, role="mentor",
@@ -1241,24 +1257,26 @@ if selected == "Unassigned Submissions":
 
     lb_mentor_id = _render_unassigned_mentor_gate()
     if lb_mentor_id is None:
-        st.info("Enter your name above to view unassigned submissions.")
+        st.info(_t("unassigned.enter_name", "Enter your name above to view unassigned submissions."))
     else:
         with _cursor() as cur:
             unassigned = get_unassigned_entries(cur, status="submitted")
-        st.markdown(f"##### Unassigned submissions ({len(unassigned)})")
+        st.markdown(f"##### {_t('unassigned.count_header', 'Unassigned submissions ({count})').format(count=len(unassigned))}")
         if not unassigned:
-            st.caption("No unassigned submissions.")
+            st.caption(_t("unassigned.none", "No unassigned submissions."))
         for entry in unassigned:
             with st.container(border=True):
                 title_line = f"**[{entry['entry_type']}] {entry['title']}**"
                 if _is_overdue(entry["submitted_at"]):
-                    title_line += "&nbsp;&nbsp;:red[**OVERDUE**]"
+                    title_line += f"&nbsp;&nbsp;:red[**{_t('unassigned.overdue_tag', 'OVERDUE')}**]"
                 st.markdown(title_line)
                 st.caption(
-                    f"Submitted by {entry['trainee_name']} ({entry['trainee_role']}) on "
-                    f"{_format_timestamp(entry['submitted_at'])}"
+                    _t("unassigned.submitted_by", "Submitted by {name} ({role}) on {date}").format(
+                        name=entry["trainee_name"], role=entry["trainee_role"],
+                        date=_format_timestamp(entry["submitted_at"]),
+                    )
                 )
-                if st.button("Assign to me", key=f"lb_assign_{entry['id']}"):
+                if st.button(_t("unassigned.assign_to_me", "Assign to me"), key=f"lb_assign_{entry['id']}"):
                     with _cursor() as cur:
                         assign_mentor(cur, entry["id"], lb_mentor_id)
                     st.rerun()
@@ -1273,16 +1291,16 @@ if selected == "Reported Blockers":
 
     lb_mentor_id = _render_unassigned_mentor_gate()
     if lb_mentor_id is None:
-        st.info("Enter your name above to view reported blockers.")
+        st.info(_t("reported_blockers.enter_name", "Enter your name above to view reported blockers."))
     else:
         with _cursor() as cur:
             blockers = get_reported_blockers(cur, limit=50)
-        st.markdown(f"##### Reported blockers ({len(blockers)})")
+        st.markdown(f"##### {_t('reported_blockers.count_header', 'Reported blockers ({count})').format(count=len(blockers))}")
         if not blockers:
-            st.caption("No blockers reported yet.")
+            st.caption(_t("reported_blockers.none", "No blockers reported yet."))
         for b in blockers:
             with st.container(border=True):
-                categories = ", ".join(b["categories"]) if b["categories"] else "Uncategorized"
+                categories = ", ".join(b["categories"]) if b["categories"] else _t("common.uncategorized", "Uncategorized")
                 st.markdown(f"**{b['trainee_name']}** ({b['trainee_role']}) -- *{categories}*")
                 st.write(b["text"])
                 st.caption(_format_timestamp(b["recorded_at"]))
@@ -1299,18 +1317,23 @@ if selected == "Blocker Insights":
         all_blockers = get_reported_blockers(cur, limit=2000)
 
     if not all_blockers:
-        st.caption("No blockers reported yet -- nothing to analyse.")
+        st.caption(_t("blocker_insights.none", "No blockers reported yet -- nothing to analyse."))
     else:
         unique_trainees = {b["trainee_id"] for b in all_blockers}
         mcol1, mcol2 = st.columns(2)
         with mcol1:
-            st.metric("Total blockers reported", len(all_blockers))
+            st.metric(_t("blocker_insights.total_metric", "Total blockers reported"), len(all_blockers))
         with mcol2:
-            st.metric("Trainees who've reported one", len(unique_trainees))
+            st.metric(_t("blocker_insights.unique_trainees_metric", "Trainees who've reported one"),
+                       len(unique_trainees))
 
         category_counts: dict[str, int] = {}
         for b in all_blockers:
-            cats = b["categories"] or ["Uncategorized"]
+            # Category VALUES themselves (e.g. "Class size") are left
+            # untranslated here even in Kiswahili mode -- see strings.py's
+            # module docstring on why (they're stored data charted below,
+            # not UI chrome).
+            cats = b["categories"] or [_t("common.uncategorized", "Uncategorized")]
             for c in cats:
                 category_counts[c] = category_counts.get(c, 0) + 1
 
@@ -1331,21 +1354,25 @@ if selected == "Blocker Insights":
             )
         top_reporters = sorted(reporter_counts.items(), key=lambda kv: kv[1], reverse=True)[:5]
 
-        st.markdown("##### By category")
-        st.caption("A single blocker can carry more than one category, so these can sum to more than the total.")
+        st.markdown(f"##### {_t('blocker_insights.by_category', 'By category')}")
+        st.caption(_t("blocker_insights.by_category_caption",
+            "A single blocker can carry more than one category, so these can sum to more than the total."))
         st.bar_chart(category_counts)
 
         ccol1, ccol2 = st.columns(2)
         with ccol1:
-            st.markdown("##### By trainee role")
+            st.markdown(f"##### {_t('blocker_insights.by_role', 'By trainee role')}")
             st.bar_chart(role_counts)
         with ccol2:
-            st.markdown("##### Reported over time")
+            st.markdown(f"##### {_t('blocker_insights.over_time', 'Reported over time')}")
             st.line_chart(trend_counts)
 
-        st.markdown("##### Trainees reporting the most blockers")
+        st.markdown(f"##### {_t('blocker_insights.top_reporters', 'Trainees reporting the most blockers')}")
         if top_reporters:
-            st.table({"Trainee": [t for t, _ in top_reporters], "Reports": [c for _, c in top_reporters]})
+            st.table({
+                _t("blocker_insights.table_trainee_col", "Trainee"): [t for t, _ in top_reporters],
+                _t("blocker_insights.table_reports_col", "Reports"): [c for _, c in top_reporters],
+            })
 
 if selected == "Practicum Logbook":
     st.subheader(_t("logbook.subheader", "Practicum Logbook"))
@@ -1355,26 +1382,35 @@ if selected == "Practicum Logbook":
         "is just a simple review-state marker a mentor sets after reading an entry."
     ))
 
-    logbook_view = st.radio("I am a...", ["Trainee", "Mentor", "Admin"], horizontal=True, key="logbook_view")
+    logbook_view = st.radio(
+        _t("logbook.i_am_a", "I am a..."),
+        ["Trainee", "Mentor", "Admin"], horizontal=True, key="logbook_view",
+        format_func=lambda v: {
+            "Trainee": _t("logbook.role_trainee", "Trainee"),
+            "Mentor": _t("logbook.role_mentor", "Mentor"),
+            "Admin": _t("logbook.role_admin", "Admin"),
+        }[v],
+    )
 
     if logbook_view == "Trainee":
         lcol1, lcol2 = st.columns(2)
         with lcol1:
-            lb_name = st.text_input("Your name", key="lb_trainee_name")
+            lb_name = st.text_input(_t("common.your_name", "Your name"), key="lb_trainee_name")
         with lcol2:
-            lb_role = st.selectbox("Your role", ["ttc_trainee", "jss_intern"], key="lb_trainee_role")
-        if st.button("View my logbook", key="lb_trainee_go") and lb_name:
+            lb_role = st.selectbox(_t("common.your_role", "Your role"),
+                                    ["ttc_trainee", "jss_intern"], key="lb_trainee_role")
+        if st.button(_t("logbook.view_my_logbook", "View my logbook"), key="lb_trainee_go") and lb_name:
             with _cursor() as cur:
                 st.session_state["lb_trainee_id"] = get_or_create_teacher(cur, lb_name, role=lb_role)
 
         lb_trainee_id = st.session_state.get("lb_trainee_id")
         if lb_trainee_id is None:
-            st.info("Enter your name and role above to view your logbook.")
+            st.info(_t("logbook.enter_name_role", "Enter your name and role above to view your logbook."))
         else:
-            with st.expander("Add a general note"):
-                note_title = st.text_input("Title", key="lb_note_title")
-                note_text = st.text_area("Note", key="lb_note_text")
-                if st.button("Add note", key="lb_note_add") and note_title and note_text:
+            with st.expander(_t("logbook.add_general_note_expander", "Add a general note")):
+                note_title = st.text_input(_t("logbook.title_label", "Title"), key="lb_note_title")
+                note_text = st.text_area(_t("logbook.note_label", "Note"), key="lb_note_text")
+                if st.button(_t("logbook.add_note_button", "Add note"), key="lb_note_add") and note_title and note_text:
                     with _cursor() as cur:
                         _record_input_signal_if_first_entry(cur, lb_trainee_id)
                         entry_id = create_logbook_entry(
@@ -1383,16 +1419,17 @@ if selected == "Practicum Logbook":
                         # No body column on practicum_logbook_entries for a general note -- its text is
                         # stored as the entry's first comment instead (see practicum_store.py docstring).
                         add_comment(cur, entry_id, lb_trainee_id, note_text)
-                    st.success("Note added.")
+                    st.success(_t("logbook.note_added", "Note added."))
                     st.rerun()
 
-            with st.expander("Report a blocker (class size, missing resources, workload, etc.)"):
-                st.caption(
+            with st.expander(_t("logbook.report_blocker_expander",
+                    "Report a blocker (class size, missing resources, workload, etc.)")):
+                st.caption(_t("logbook.report_blocker_caption",
                     "Holton/CIPP Process signal: anything getting in the way of applying what you've "
                     "learned. This is separate from a logbook entry -- it isn't reviewed or actioned "
                     "like one, but mentors and programme admins can see it (under Reported Blockers / "
                     "Blocker Insights) so patterns across trainees can be seen and followed up on."
-                )
+                ))
                 # st.form(..., clear_on_submit=True) instead of loose widgets +
                 # manual del/session_state surgery -- deleting a widget's
                 # session_state key by hand (what this used to do) turned out
@@ -1400,41 +1437,54 @@ if selected == "Practicum Logbook":
                 # Streamlit's own built-in mechanism for "reset these inputs
                 # on submit", so it's what's actually reliable here.
                 with st.form("lb_blocker_form", clear_on_submit=True):
+                    # Category VALUES left untranslated deliberately -- see
+                    # strings.py's module docstring (stored + aggregated on
+                    # Blocker Insights, so translating them would fragment
+                    # the chart by whichever language was active at submit
+                    # time).
                     blocker_categories = st.multiselect(
-                        "Category (optional)",
+                        _t("logbook.category_optional", "Category (optional)"),
                         ["Class size", "Missing resources", "Workload", "Scheduling/time", "Other"],
                         key="lb_blocker_categories",
                     )
-                    blocker_text = st.text_area("What's getting in the way?", key="lb_blocker_text")
-                    blocker_submitted = st.form_submit_button("Report blocker")
+                    blocker_text = st.text_area(_t("logbook.blocker_text_label", "What's getting in the way?"),
+                                                 key="lb_blocker_text")
+                    blocker_submitted = st.form_submit_button(_t("logbook.report_blocker_button", "Report blocker"))
 
                 if blocker_submitted and blocker_text:
                     try:
                         with _cursor() as cur:
                             record_process_signal(cur, lb_trainee_id, blocker_text, blocker_categories)
                     except Exception as exc:
-                        st.warning(f"Blocker wasn't recorded ({type(exc).__name__}).")
+                        st.warning(
+                            _t("logbook.blocker_not_recorded", "Blocker wasn't recorded ({exc}).")
+                            .format(exc=type(exc).__name__)
+                        )
                     else:
                         # st.toast(), not st.success() -- it's the one message
                         # type Streamlit keeps visible across the st.rerun()
                         # right after it, which a plain success message isn't.
-                        st.toast("Blocker reported -- thank you.", icon="✅")
+                        st.toast(_t("logbook.blocker_reported_toast", "Blocker reported -- thank you."), icon="✅")
                         st.rerun()
 
             def _render_trainee_entry(entry: dict) -> None:
                 with st.expander(f"[{entry['entry_type']}] {entry['title']} -- {entry['status']}"):
-                    st.caption(f"Submitted {_format_timestamp(entry['submitted_at'])}")
+                    st.caption(
+                        _t("logbook.submitted_on", "Submitted {date}")
+                        .format(date=_format_timestamp(entry["submitted_at"]))
+                    )
                     if entry["entry_type"] == "simulation_transcript" and entry["simulation_session_id"]:
                         with _cursor() as cur:
                             session_detail = get_session(cur, entry["simulation_session_id"])
-                        with st.expander("View transcript"):
+                        with st.expander(_t("common.view_transcript", "View transcript")):
                             _render_simulation_transcript(session_detail)
                     with _cursor() as cur:
                         comments = get_comments(cur, entry["id"])
                     for c in comments:
                         st.markdown(f"**{c['author_name']} ({c['author_role']}):** {c['comment_text']}")
-                    reply = st.text_input("Add a comment", key=f"lb_trainee_reply_{entry['id']}")
-                    if st.button("Post", key=f"lb_trainee_post_{entry['id']}") and reply:
+                    reply = st.text_input(_t("common.add_comment", "Add a comment"),
+                                           key=f"lb_trainee_reply_{entry['id']}")
+                    if st.button(_t("common.post", "Post"), key=f"lb_trainee_post_{entry['id']}") and reply:
                         with _cursor() as cur:
                             add_comment(cur, entry["id"], lb_trainee_id, reply)
                         st.rerun()
@@ -1448,29 +1498,29 @@ if selected == "Practicum Logbook":
             pending_entries = [e for e in all_entries if e["status"] == "submitted"]
             reviewed_entries = [e for e in all_entries if e["status"] != "submitted"]
 
-            st.markdown("##### Pending review")
+            st.markdown(f"##### {_t('logbook.pending_review', 'Pending review')}")
             if not pending_entries:
-                st.caption("Nothing pending.")
+                st.caption(_t("logbook.nothing_pending", "Nothing pending."))
             for entry in pending_entries:
                 _render_trainee_entry(entry)
 
-            st.markdown("##### Reviewed")
+            st.markdown(f"##### {_t('logbook.reviewed', 'Reviewed')}")
             if not reviewed_entries:
-                st.caption("Nothing reviewed yet.")
+                st.caption(_t("logbook.nothing_reviewed_yet", "Nothing reviewed yet."))
             for entry in reviewed_entries:
                 _render_trainee_entry(entry)
 
     elif logbook_view == "Mentor":
         mcol1 = st.columns(1)[0]
         with mcol1:
-            mentor_name = st.text_input("Your name", key="lb_mentor_name")
-        if st.button("View my queue", key="lb_mentor_go") and mentor_name:
+            mentor_name = st.text_input(_t("common.your_name", "Your name"), key="lb_mentor_name")
+        if st.button(_t("logbook.view_my_queue", "View my queue"), key="lb_mentor_go") and mentor_name:
             with _cursor() as cur:
                 st.session_state["lb_mentor_id"] = get_or_create_teacher(cur, mentor_name, role="mentor")
 
         lb_mentor_id = st.session_state.get("lb_mentor_id")
         if lb_mentor_id is None:
-            st.info("Enter your name above to view the review queue.")
+            st.info(_t("logbook.enter_name_queue", "Enter your name above to view the review queue."))
         else:
             # Picking up unassigned entries now happens on its own sidebar tab
             # ("Unassigned Submissions") rather than inside this Mentor
@@ -1480,7 +1530,7 @@ if selected == "Practicum Logbook":
             # (lb_unassigned_mentor_id, not lb_mentor_id) so this page stays
             # blank until its own name field is committed here too, rather
             # than inheriting an identity already entered on that other tab.
-            st.markdown("##### Your assigned entries (awaiting your review)")
+            st.markdown(f"##### {_t('logbook.assigned_header', 'Your assigned entries (awaiting your review)')}")
             with _cursor() as cur:
                 all_assigned = get_entries_for_mentor(cur, mentor_id=lb_mentor_id, limit=200)
             # Only still-pending entries stay in the active queue -- once a decision is
@@ -1492,30 +1542,32 @@ if selected == "Practicum Logbook":
                 key=lambda e: e["reviewed_at"] or e["submitted_at"], reverse=True,
             )
             if not assigned:
-                st.caption("Nothing assigned to you yet.")
+                st.caption(_t("logbook.nothing_assigned", "Nothing assigned to you yet."))
             for entry in assigned:
                 with st.expander(
                     f"[{entry['entry_type']}] {entry['title']} -- {entry['trainee_name']} "
                     f"({entry['trainee_role']}) -- {entry['status']} -- "
-                    f"submitted {_format_timestamp(entry['submitted_at'])}"
+                    + _t("logbook.submitted_on", "submitted {date}")
+                      .format(date=_format_timestamp(entry["submitted_at"]))
                 ):
                     if entry["entry_type"] == "simulation_transcript" and entry["simulation_session_id"]:
                         with _cursor() as cur:
                             session_detail = get_session(cur, entry["simulation_session_id"])
-                        with st.expander("View transcript"):
+                        with st.expander(_t("common.view_transcript", "View transcript")):
                             _render_simulation_transcript(session_detail)
                     with _cursor() as cur:
                         comments = get_comments(cur, entry["id"])
                     for c in comments:
                         st.markdown(f"**{c['author_name']} ({c['author_role']}):** {c['comment_text']}")
-                    mentor_reply = st.text_input("Add a comment", key=f"lb_mentor_reply_{entry['id']}")
-                    if st.button("Post", key=f"lb_mentor_post_{entry['id']}") and mentor_reply:
+                    mentor_reply = st.text_input(_t("common.add_comment", "Add a comment"),
+                                                  key=f"lb_mentor_reply_{entry['id']}")
+                    if st.button(_t("common.post", "Post"), key=f"lb_mentor_post_{entry['id']}") and mentor_reply:
                         with _cursor() as cur:
                             add_comment(cur, entry["id"], lb_mentor_id, mentor_reply)
                         st.rerun()
                     scol1, scol2 = st.columns(2)
                     with scol1:
-                        if st.button("Mark reviewed", key=f"lb_reviewed_{entry['id']}"):
+                        if st.button(_t("logbook.mark_reviewed", "Mark reviewed"), key=f"lb_reviewed_{entry['id']}"):
                             with _cursor() as cur:
                                 set_entry_status(cur, entry["id"], "reviewed")
                                 # Holton/CIPP Context signal: this mentor review IS the
@@ -1528,31 +1580,35 @@ if selected == "Practicum Logbook":
                                     record_context_signal(cur, entry["id"], "reviewed")
                                 except Exception as exc:
                                     st.warning(
-                                        f"Review saved, but the evaluation signal wasn't recorded "
-                                        f"({type(exc).__name__}). Not a problem for the review itself."
+                                        _t("logbook.review_signal_warning",
+                                           "Review saved, but the evaluation signal wasn't recorded "
+                                           "({exc}). Not a problem for the review itself.")
+                                        .format(exc=type(exc).__name__)
                                     )
                             st.rerun()
                     with scol2:
-                        if st.button("Needs revision", key=f"lb_revision_{entry['id']}"):
+                        if st.button(_t("logbook.needs_revision", "Needs revision"), key=f"lb_revision_{entry['id']}"):
                             with _cursor() as cur:
                                 set_entry_status(cur, entry["id"], "needs_revision")
                                 try:
                                     record_context_signal(cur, entry["id"], "needs_revision")
                                 except Exception as exc:
                                     st.warning(
-                                        f"Review saved, but the evaluation signal wasn't recorded "
-                                        f"({type(exc).__name__}). Not a problem for the review itself."
+                                        _t("logbook.review_signal_warning",
+                                           "Review saved, but the evaluation signal wasn't recorded "
+                                           "({exc}). Not a problem for the review itself.")
+                                        .format(exc=type(exc).__name__)
                                     )
                             st.rerun()
 
-            st.markdown("##### Recent activity (your last 10 committed reviews)")
-            st.caption(
+            st.markdown(f"##### {_t('logbook.recent_activity_header', 'Recent activity (your last 10 committed reviews)')}")
+            st.caption(_t("logbook.recent_activity_caption",
                 "Read-only history -- once you've marked an entry reviewed or needs-revision, it moves "
                 "here instead of staying in the active queue above. Nothing is deleted; the full record "
                 "stays available under Admin."
-            )
+            ))
             if not committed:
-                st.caption("Nothing reviewed yet.")
+                st.caption(_t("logbook.nothing_reviewed_yet", "Nothing reviewed yet."))
             for entry in committed[:10]:
                 st.write(
                     f"- [{entry['entry_type']}] {entry['title']} -- {entry['trainee_name']} "
@@ -1561,19 +1617,19 @@ if selected == "Practicum Logbook":
                 )
 
     elif logbook_view == "Admin":
-        admin_name = st.text_input("Your name", key="lb_admin_name")
-        if st.button("View full audit log", key="lb_admin_go") and admin_name:
+        admin_name = st.text_input(_t("common.your_name", "Your name"), key="lb_admin_name")
+        if st.button(_t("logbook.view_audit_log_button", "View full audit log"), key="lb_admin_go") and admin_name:
             with _cursor() as cur:
                 st.session_state["lb_admin_id"] = get_or_create_teacher(cur, admin_name, role="admin")
 
         if st.session_state.get("lb_admin_id") is None:
-            st.info("Enter your name above to view the full practicum log.")
+            st.info(_t("logbook.enter_name_audit", "Enter your name above to view the full practicum log."))
         else:
-            st.caption(
+            st.caption(_t("logbook.admin_caption",
                 "Full, unfiltered view across every trainee and mentor -- for programme oversight, not "
                 "day-to-day review. Mentors see their own last 10 committed reviews above instead; this "
                 "is the complete record behind that."
-            )
+            ))
             with _cursor() as cur:
                 everything = get_entries_for_mentor(cur, mentor_id=None, limit=200)
             admin_pending = [e for e in everything if e["status"] == "submitted"]
@@ -1582,18 +1638,20 @@ if selected == "Practicum Logbook":
                 key=lambda e: e["reviewed_at"] or e["submitted_at"], reverse=True,
             )
 
-            st.markdown(f"##### All pending ({len(admin_pending)})")
+            st.markdown(f"##### {_t('logbook.all_pending_header', 'All pending ({count})').format(count=len(admin_pending))}")
             if not admin_pending:
-                st.caption("Nothing pending across the programme.")
+                st.caption(_t("logbook.nothing_pending_programme", "Nothing pending across the programme."))
             for entry in admin_pending:
                 st.write(
                     f"- [{entry['entry_type']}] {entry['title']} -- {entry['trainee_name']} "
-                    f"({entry['trainee_role']}) -- submitted {_format_timestamp(entry['submitted_at'])}"
+                    f"({entry['trainee_role']}) -- "
+                    + _t("logbook.submitted_on", "submitted {date}")
+                      .format(date=_format_timestamp(entry["submitted_at"]))
                 )
 
-            st.markdown(f"##### All committed ({len(admin_committed)})")
+            st.markdown(f"##### {_t('logbook.all_committed_header', 'All committed ({count})').format(count=len(admin_committed))}")
             if not admin_committed:
-                st.caption("Nothing committed across the programme yet.")
+                st.caption(_t("logbook.nothing_committed_programme", "Nothing committed across the programme yet."))
             for entry in admin_committed:
                 st.write(
                     f"- [{entry['entry_type']}] {entry['title']} -- {entry['trainee_name']} "
