@@ -196,8 +196,13 @@ st.markdown(
        margin lifts this row into that header band, and -- since it's a
        margin, not absolute positioning -- every element after it (the nav
        buttons) shifts up with it, so no gap is left behind. Left position
-       is untouched; this only moves it vertically. */
-    .brand-row--sidebar { margin-top: -68px; margin-bottom: 4px; }
+       is untouched; this only moves it vertically.
+       width: fit-content keeps this div's own hit-box to just the icon+text
+       -- .brand-row is a block-level flex container, which otherwise
+       stretches to the sidebar's full width by default; that invisible
+       stretch was sitting on top of (and swallowing clicks on) the "<<"
+       button, since this row renders later in the stacking order. */
+    .brand-row--sidebar { margin-top: -68px; margin-bottom: 4px; width: fit-content; }
     .brand-icon--sidebar { height: 1.6rem; width: auto; display: block; }
     .brand-text--sidebar { font-size: 1.3rem; font-weight: 700; line-height: 1; white-space: nowrap; }
     .brand-icon--home { height: 5rem; width: auto; display: block; }
