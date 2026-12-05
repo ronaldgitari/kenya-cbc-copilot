@@ -56,6 +56,7 @@ that status, just a review-workflow state.
 
 Run with:  streamlit run app/ui/streamlit_app.py
 """
+import inspect
 import sys
 import tempfile
 from datetime import date, datetime, timezone
@@ -166,10 +167,34 @@ st.markdown(
     div[data-testid="stExpander"], div[data-testid="stContainer"] {
         border-radius: 10px !important;
     }
+    /* Home-page tiles only -- st.container(..., key="tile_...") gives each
+       tile a stable "st-key-tile_..." class to hook onto (see
+       _CONTAINER_SUPPORTS_KEY below); a generic stVerticalBlock rule would
+       also catch ordinary, non-tile containers elsewhere in the app. */
+    div[class*="st-key-tile_"] {
+        transition: box-shadow 0.15s ease, transform 0.15s ease;
+    }
+    div[class*="st-key-tile_"]:hover {
+        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
+        transform: translateY(-2px);
+    }
     </style>
     """,
     unsafe_allow_html=True,
 )
+
+# st.container(..., key=...) -- used to give each home-page tile a stable CSS
+# hook (see the stylesheet above) -- was added after this repo's declared
+# minimum (requirements.txt pins only streamlit>=1.30, no upper bound), so
+# it's used only when the installed version actually supports it; otherwise
+# tiles still work, just without the hover-lift polish.
+_CONTAINER_SUPPORTS_KEY = "key" in inspect.signature(st.container).parameters
+
+
+def _tile_container(key: str):
+    if _CONTAINER_SUPPORTS_KEY:
+        return st.container(border=True, key=key)
+    return st.container(border=True)
 
 
 @st.cache_resource
@@ -315,14 +340,6 @@ def _render_simulation_transcript(session_detail: dict) -> None:
             )
 
 
-st.title("Baptista")
-st.caption(
-    "The CBC Lesson & SBA Co-Pilot -- run a classroom roleplay scenario, log and "
-    "review practicum entries, or ask a "
-    "grounded question about TIMEC rules -- every citation here is checked against "
-    "the real KICD/SBA/governance corpus before it's shown."
-)
-
 # Left-hand vertical nav (Claude-UI-style), replacing the old horizontal
 # st.tabs() row. Only 3 of the 8 sections are reachable from here --
 # "Draft a section", "Search curriculum", "Look up a code", "Check grounding"
@@ -355,8 +372,42 @@ _SECONDARY_NAV_ITEMS = [
     ("📊 Blocker Insights", "Blocker Insights"),
 ]
 
+# One-line blurbs for the Home-page tiles -- kept short and separate from
+# each section's own, longer st.caption() so the landing page stays scannable;
+# wording intentionally echoes (not duplicates verbatim) each section's own
+# caption so the two never visibly disagree.
+_TILE_BLURBS = {
+    "Classroom Simulator": "Practice a roleplay scenario, then get reflective, Socratic feedback -- never a score.",
+    "Practicum Logbook": "Trainees submit notes and transcripts; mentors review async and set a status.",
+    "Ask about TIMEC rules": "Ask a governance question and get an answer grounded in the real corpus, citations included.",
+    "Unassigned Submissions": "Logbook entries nobody has picked up for review yet.",
+    "Reported Blockers": "Blockers trainees have reported -- read-only, for someone to act on.",
+    "Blocker Insights": "A programme-level view over every reported blocker.",
+}
+
+_HOME = "Home"
+
 if "active_nav" not in st.session_state:
-    st.session_state["active_nav"] = _MAIN_NAV_ITEMS[0][1]
+    st.session_state["active_nav"] = _HOME
+
+
+def _go_to(tab: str) -> None:
+    st.session_state["active_nav"] = tab
+    st.rerun()
+
+
+def _render_nav_tile(label: str, tab: str, col) -> None:
+    """One landing-page tile -- icon, title, one-line blurb, and an Open
+    button that jumps to the same tab its sidebar button would."""
+    icon, _, title = label.partition(" ")
+    with col:
+        with _tile_container(key=f"tile_{tab.replace(' ', '_')}"):
+            st.markdown(f"<div style='font-size:2rem;'>{icon}</div>", unsafe_allow_html=True)
+            st.markdown(f"**{title}**")
+            st.caption(_TILE_BLURBS.get(tab, ""))
+            if st.button("Open ->", key=f"tile_btn_{tab}", use_container_width=True):
+                _go_to(tab)
+
 
 with st.sidebar:
     _got_logo = False
@@ -377,6 +428,14 @@ with st.sidebar:
                 st.image(str(_FAVICON_PATH), width=32)
         with _name_col:
             st.markdown("### Baptista")
+
+    if st.button(
+        "🏠 Home", key="nav_btn_Home", use_container_width=True,
+        type="primary" if st.session_state["active_nav"] == _HOME else "secondary",
+    ):
+        _go_to(_HOME)
+    st.write("")
+
     for label, tab in _MAIN_NAV_ITEMS:
         is_active = st.session_state["active_nav"] == tab
         if st.button(
@@ -398,6 +457,24 @@ with st.sidebar:
                 st.rerun()
 
 selected = st.session_state["active_nav"]
+
+if selected == _HOME:
+    st.title("Baptista")
+    st.caption(
+        "The CBC Lesson & SBA Co-Pilot -- run a classroom roleplay scenario, log and "
+        "review practicum entries, or ask a "
+        "grounded question about TIMEC rules -- every citation here is checked against "
+        "the real KICD/SBA/governance corpus before it's shown."
+    )
+    st.write("")
+    _tile_cols = st.columns(len(_MAIN_NAV_ITEMS), gap="medium")
+    for (label, tab), col in zip(_MAIN_NAV_ITEMS, _tile_cols):
+        _render_nav_tile(label, tab, col)
+
+    st.markdown("###### Mentor & admin")
+    _tile_cols_secondary = st.columns(len(_SECONDARY_NAV_ITEMS), gap="medium")
+    for (label, tab), col in zip(_SECONDARY_NAV_ITEMS, _tile_cols_secondary):
+        _render_nav_tile(label, tab, col)
 
 if selected == "Draft a section":
     st.subheader("Draft a grounded lesson-plan section")
