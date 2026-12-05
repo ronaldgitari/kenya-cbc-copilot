@@ -56,7 +56,7 @@ that status, just a review-workflow state.
 
 Run with:  streamlit run app/ui/streamlit_app.py
 """
-import inspect
+import base64
 import sys
 import tempfile
 from datetime import date, datetime, timezone
@@ -124,6 +124,21 @@ from app.storage.practicum_store import (
 # font/polish CSS pass. No tab, route, or behaviour below changes.
 _ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
 _FAVICON_PATH = _ASSETS_DIR / "favicon.png"
+# feather_mark.png is cropped tight to the feather's own ink (no padding),
+# unlike favicon.png (deliberately padded to a square for the browser tab).
+# The brand row's gap is set in CSS to an exact ~1.05mm, so the icon here
+# can't carry its own built-in margin or that gap would be larger than
+# intended.
+_FEATHER_MARK_PATH = _ASSETS_DIR / "feather_mark.png"
+# Inlined once as a data: URI so the brand icon+name row (sidebar and Home
+# hero) can be built as one small HTML snippet with exact, deliberate
+# spacing -- rather than two separate Streamlit elements that Streamlit's
+# own layout spaces apart however it likes.
+_FEATHER_DATA_URI = (
+    "data:image/png;base64," + base64.b64encode(_FEATHER_MARK_PATH.read_bytes()).decode("ascii")
+    if _FEATHER_MARK_PATH.exists()
+    else None
+)
 
 st.set_page_config(
     page_title="Baptista",
@@ -167,34 +182,25 @@ st.markdown(
     div[data-testid="stExpander"], div[data-testid="stContainer"] {
         border-radius: 10px !important;
     }
-    /* Home-page tiles only -- st.container(..., key="tile_...") gives each
-       tile a stable "st-key-tile_..." class to hook onto (see
-       _CONTAINER_SUPPORTS_KEY below); a generic stVerticalBlock rule would
-       also catch ordinary, non-tile containers elsewhere in the app. */
-    div[class*="st-key-tile_"] {
-        transition: box-shadow 0.15s ease, transform 0.15s ease;
+    /* Brand icon+name lockup -- used in the sidebar (small) and on the Home
+       hero (large). Gap is the literal ~1.05mm / "two spaces" asked for;
+       CSS mm is a physical unit the browser resolves itself, so this holds
+       regardless of screen DPI. */
+    .brand-row {
+        display: flex;
+        align-items: center;
+        gap: 1.05mm;
     }
-    div[class*="st-key-tile_"]:hover {
-        box-shadow: 0 6px 18px rgba(0, 0, 0, 0.08);
-        transform: translateY(-2px);
-    }
+    .brand-row--sidebar { margin-bottom: 4px; }
+    .brand-icon--sidebar { height: 1.6rem; width: auto; display: block; }
+    .brand-text--sidebar { font-size: 1.3rem; font-weight: 700; line-height: 1; white-space: nowrap; }
+    .brand-icon--home { height: 5rem; width: auto; display: block; }
+    .brand-text--home { font-size: 5rem; font-weight: 700; line-height: 1; white-space: nowrap; }
+    .brand-desc--home { font-size: 1rem; line-height: 1.5; margin-top: 8mm; max-width: 54ch; }
     </style>
     """,
     unsafe_allow_html=True,
 )
-
-# st.container(..., key=...) -- used to give each home-page tile a stable CSS
-# hook (see the stylesheet above) -- was added after this repo's declared
-# minimum (requirements.txt pins only streamlit>=1.30, no upper bound), so
-# it's used only when the installed version actually supports it; otherwise
-# tiles still work, just without the hover-lift polish.
-_CONTAINER_SUPPORTS_KEY = "key" in inspect.signature(st.container).parameters
-
-
-def _tile_container(key: str):
-    if _CONTAINER_SUPPORTS_KEY:
-        return st.container(border=True, key=key)
-    return st.container(border=True)
 
 
 @st.cache_resource
@@ -372,19 +378,6 @@ _SECONDARY_NAV_ITEMS = [
     ("📊 Blocker Insights", "Blocker Insights"),
 ]
 
-# One-line blurbs for the Home-page tiles -- kept short and separate from
-# each section's own, longer st.caption() so the landing page stays scannable;
-# wording intentionally echoes (not duplicates verbatim) each section's own
-# caption so the two never visibly disagree.
-_TILE_BLURBS = {
-    "Classroom Simulator": "Practice a roleplay scenario, then get reflective, Socratic feedback -- never a score.",
-    "Practicum Logbook": "Trainees submit notes and transcripts; mentors review async and set a status.",
-    "Ask about TIMEC rules": "Ask a governance question and get an answer grounded in the real corpus, citations included.",
-    "Unassigned Submissions": "Logbook entries nobody has picked up for review yet.",
-    "Reported Blockers": "Blockers trainees have reported -- read-only, for someone to act on.",
-    "Blocker Insights": "A programme-level view over every reported blocker.",
-}
-
 _HOME = "Home"
 
 if "active_nav" not in st.session_state:
@@ -396,38 +389,23 @@ def _go_to(tab: str) -> None:
     st.rerun()
 
 
-def _render_nav_tile(label: str, tab: str, col) -> None:
-    """One landing-page tile -- icon, title, one-line blurb, and an Open
-    button that jumps to the same tab its sidebar button would."""
-    icon, _, title = label.partition(" ")
-    with col:
-        with _tile_container(key=f"tile_{tab.replace(' ', '_')}"):
-            st.markdown(f"<div style='font-size:2rem;'>{icon}</div>", unsafe_allow_html=True)
-            st.markdown(f"**{title}**")
-            st.caption(_TILE_BLURBS.get(tab, ""))
-            if st.button("Open ->", key=f"tile_btn_{tab}", use_container_width=True):
-                _go_to(tab)
+def _brand_row(size: str) -> str:
+    """Icon+name lockup as one HTML snippet, so the gap between them is the
+    exact ~1.05mm asked for rather than whatever gap Streamlit's own layout
+    would put between two separate elements. `size` is "sidebar" or "home"."""
+    icon_html = (
+        f'<img class="brand-icon--{size}" src="{_FEATHER_DATA_URI}" alt="">'
+        if _FEATHER_DATA_URI else ""
+    )
+    return (
+        f'<div class="brand-row brand-row--{size}">'
+        f'{icon_html}<span class="brand-text--{size}">Baptista</span>'
+        f'</div>'
+    )
 
 
 with st.sidebar:
-    _got_logo = False
-    if hasattr(st, "logo") and _FAVICON_PATH.exists():
-        try:
-            st.logo(str(_FAVICON_PATH), icon_image=str(_FAVICON_PATH))
-            _got_logo = True
-        except Exception:
-            _got_logo = False
-    if _got_logo:
-        st.markdown("### Baptista")
-    else:
-        # Older Streamlit without st.logo(): fall back to an inline icon
-        # next to the wordmark so the brand mark still shows up somewhere.
-        _logo_col, _name_col = st.columns([1, 4], gap="small")
-        with _logo_col:
-            if _FAVICON_PATH.exists():
-                st.image(str(_FAVICON_PATH), width=32)
-        with _name_col:
-            st.markdown("### Baptista")
+    st.markdown(_brand_row("sidebar"), unsafe_allow_html=True)
 
     if st.button(
         "🏠 Home", key="nav_btn_Home", use_container_width=True,
@@ -459,22 +437,18 @@ with st.sidebar:
 selected = st.session_state["active_nav"]
 
 if selected == _HOME:
-    st.title("Baptista")
-    st.caption(
-        "The CBC Lesson & SBA Co-Pilot -- run a classroom roleplay scenario, log and "
+    # Tabs already live in the sidebar, so this is just the brand hero --
+    # name+icon, then the one-line description 8mm below it, at 1/5 the size.
+    st.markdown(
+        _brand_row("home")
+        + '<p class="brand-desc--home">'
+        "The CBC Lesson &amp; SBA Co-Pilot &mdash; run a classroom roleplay scenario, log and "
         "review practicum entries, or ask a "
-        "grounded question about TIMEC rules -- every citation here is checked against "
+        "grounded question about TIMEC rules &mdash; every citation here is checked against "
         "the real KICD/SBA/governance corpus before it's shown."
+        "</p>",
+        unsafe_allow_html=True,
     )
-    st.write("")
-    _tile_cols = st.columns(len(_MAIN_NAV_ITEMS), gap="medium")
-    for (label, tab), col in zip(_MAIN_NAV_ITEMS, _tile_cols):
-        _render_nav_tile(label, tab, col)
-
-    st.markdown("###### Mentor & admin")
-    _tile_cols_secondary = st.columns(len(_SECONDARY_NAV_ITEMS), gap="medium")
-    for (label, tab), col in zip(_SECONDARY_NAV_ITEMS, _tile_cols_secondary):
-        _render_nav_tile(label, tab, col)
 
 if selected == "Draft a section":
     st.subheader("Draft a grounded lesson-plan section")
