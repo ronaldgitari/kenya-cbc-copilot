@@ -191,7 +191,13 @@ st.markdown(
         align-items: center;
         gap: 1.05mm;
     }
-    .brand-row--sidebar { margin-bottom: 4px; }
+    /* Pulls the sidebar lockup up onto the same line as Streamlit's own
+       "<<" collapse control (in stSidebarHeader, just above): negative
+       margin lifts this row into that header band, and -- since it's a
+       margin, not absolute positioning -- every element after it (the nav
+       buttons) shifts up with it, so no gap is left behind. Left position
+       is untouched; this only moves it vertically. */
+    .brand-row--sidebar { margin-top: -68px; margin-bottom: 4px; }
     .brand-icon--sidebar { height: 1.6rem; width: auto; display: block; }
     .brand-text--sidebar { font-size: 1.3rem; font-weight: 700; line-height: 1; white-space: nowrap; }
     .brand-icon--home { height: 5rem; width: auto; display: block; }
@@ -214,10 +220,15 @@ st.markdown(
     }
     .home-hero .brand-row--home { justify-content: center; }
     .brand-desc--home {
-        font-size: 1rem;
-        line-height: 1.5;
-        /* 2.1x the original 8mm gap */
-        margin-top: 16.8mm;
+        font-size: 1rem !important;
+        line-height: 1.5 !important;
+        /* 2.1x the original 8mm gap. !important because Streamlit's own
+           "p, ol, ul, dl { margin-top: 0 }" reset (scoped to an
+           st-emotion-cache class on the markdown wrapper) is MORE specific
+           than a single ".brand-desc--home" class selector and was
+           silently winning, flattening this margin to 0 regardless of
+           the value set here. */
+        margin-top: 16.8mm !important;
         max-width: 54ch;
         opacity: 0.72;
     }
