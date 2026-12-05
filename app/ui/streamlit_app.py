@@ -403,14 +403,14 @@ def _render_simulation_transcript(session_detail: dict) -> None:
 # what was briefly a sub-tab inside it); "Blocker Insights" is the
 # management-facing aggregate dashboard over the same reported-blocker data.
 _MAIN_NAV_ITEMS = [
-    ("🎭 Classroom Simulator", "Classroom Simulator"),
-    ("📔 Practicum Logbook", "Practicum Logbook"),
-    ("📜 Ask about TIMEC rules", "Ask about TIMEC rules"),
+    ("Classroom Simulator", "Classroom Simulator"),
+    ("Practicum Logbook", "Practicum Logbook"),
+    ("Ask about TIMEC rules", "Ask about TIMEC rules"),
 ]
 _SECONDARY_NAV_ITEMS = [
-    ("📥 Unassigned Submissions", "Unassigned Submissions"),
-    ("📣 Reported Blockers", "Reported Blockers"),
-    ("📊 Blocker Insights", "Blocker Insights"),
+    ("Unassigned Submissions", "Unassigned Submissions"),
+    ("Reported Blockers", "Reported Blockers"),
+    ("Blocker Insights", "Blocker Insights"),
 ]
 
 _HOME = "Home"
@@ -443,7 +443,7 @@ with st.sidebar:
     st.markdown(_brand_row("sidebar"), unsafe_allow_html=True)
 
     if st.button(
-        "🏠 Home", key="nav_btn_Home", use_container_width=True,
+        "Home", key="nav_btn_Home", use_container_width=True,
         type="primary" if st.session_state["active_nav"] == _HOME else "secondary",
     ):
         _go_to(_HOME)
