@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from app.gateway.model_gateway import ModelGateway
 from app.grounding.grounding_gate import GroundingResult, check_grounding
+from app.i18n.translate import translate_to_kiswahili
 from app.privacy.redact import redact
 from app.retrieval.curriculum_retriever import search_passages
 
@@ -77,10 +78,14 @@ def _build_context_block(passages: list[dict]) -> str:
 
 def draft_section(cur, gateway: ModelGateway, query: str, *, top_k: int = 3,
                    grade_level: str | None = None, learning_area_name: str | None = None,
-                   max_attempts: int = 2) -> DraftResult:
+                   max_attempts: int = 2, language: str = "en") -> DraftResult:
     """Retrieves relevant curriculum content, drafts a section with it, and
     grounds the result before returning. `cur` is a psycopg cursor (shared
     with retrieval and grounding -- no separate connection opened here).
+
+    `language`: "en" (default) or "sw" -- see governance_copilot.answer_question's
+    identical parameter for why grounding always happens against the English
+    draft, with "sw" only translating the already-grounded result afterward.
     """
     passages = search_passages(
         cur, query, top_k=top_k, grade_level=grade_level, learning_area_name=learning_area_name,
@@ -131,6 +136,9 @@ def draft_section(cur, gateway: ModelGateway, query: str, *, top_k: int = 3,
                   f"in the exact format {example_code}."
             )
             user_prompt = f"{redact(query)}\n\n[System correction]: {correction}"
+
+    if language == "sw" and draft_text:
+        draft_text = translate_to_kiswahili(gateway, draft_text)
 
     return DraftResult(
         draft_text=draft_text,

@@ -92,6 +92,7 @@ from app.evaluation.telemetry import (
 from app.export.tpad_portfolio_export import export_portfolio_docx, export_portfolio_pdf
 from app.gateway.model_gateway import ModelGateway
 from app.grounding.grounding_gate import check_grounding, format_report
+from app.i18n.strings import SW_STRINGS
 from app.retrieval.curriculum_retriever import (
     get_node_by_code,
     search_nodes_by_title,
@@ -407,26 +408,43 @@ def _render_simulation_transcript(session_detail: dict) -> None:
 # "Unassigned Submissions" in that box (2026-12-05 request, split out of
 # what was briefly a sub-tab inside it); "Blocker Insights" is the
 # management-facing aggregate dashboard over the same reported-blocker data.
+# Labels are resolved via _t() at render time (below), not baked in here --
+# this list is built once at import time, before _t() (and the language
+# toggle it reads) exist yet, so each entry keeps its i18n KEY, not the
+# already-resolved text; the tab-routing `tab` value is untouched either way.
 _MAIN_NAV_ITEMS = [
-    ("Classroom Simulator", "Classroom Simulator"),
-    ("Practicum Logbook", "Practicum Logbook"),
-    ("Ask about TIMEC rules", "Ask about TIMEC rules"),
+    ("nav.classroom_simulator", "Classroom Simulator", "Classroom Simulator"),
+    ("nav.practicum_logbook", "Practicum Logbook", "Practicum Logbook"),
+    ("nav.timec_rules", "Ask about TIMEC rules", "Ask about TIMEC rules"),
 ]
 _SECONDARY_NAV_ITEMS = [
-    ("Unassigned Submissions", "Unassigned Submissions"),
-    ("Reported Blockers", "Reported Blockers"),
-    ("Blocker Insights", "Blocker Insights"),
+    ("nav.unassigned_submissions", "Unassigned Submissions", "Unassigned Submissions"),
+    ("nav.reported_blockers", "Reported Blockers", "Reported Blockers"),
+    ("nav.blocker_insights", "Blocker Insights", "Blocker Insights"),
 ]
 
 _HOME = "Home"
 
 if "active_nav" not in st.session_state:
     st.session_state["active_nav"] = _HOME
+if "ui_language" not in st.session_state:
+    st.session_state["ui_language"] = "en"
 
 
 def _go_to(tab: str) -> None:
     st.session_state["active_nav"] = tab
     st.rerun()
+
+
+def _t(key: str, en_text: str) -> str:
+    """Static-interface-text translation (see app/i18n/strings.py's own
+    docstring for why this is separate from app/i18n/translate.py, which
+    handles AI-generated content instead). Falls back to `en_text` when the
+    language is English, or when `key` hasn't been added to SW_STRINGS yet --
+    so an untranslated string never breaks the page."""
+    if st.session_state.get("ui_language") == "sw":
+        return SW_STRINGS.get(key, en_text)
+    return en_text
 
 
 def _brand_row(size: str) -> str:
@@ -448,16 +466,16 @@ with st.sidebar:
     st.markdown(_brand_row("sidebar"), unsafe_allow_html=True)
 
     if st.button(
-        "Home", key="nav_btn_Home", use_container_width=True,
+        _t("nav.home", "Home"), key="nav_btn_Home", use_container_width=True,
         type="primary" if st.session_state["active_nav"] == _HOME else "secondary",
     ):
         _go_to(_HOME)
     st.write("")
 
-    for label, tab in _MAIN_NAV_ITEMS:
+    for key, en_label, tab in _MAIN_NAV_ITEMS:
         is_active = st.session_state["active_nav"] == tab
         if st.button(
-            label, key=f"nav_btn_{tab}", use_container_width=True,
+            _t(key, en_label), key=f"nav_btn_{tab}", use_container_width=True,
             type="primary" if is_active else "secondary",
         ):
             st.session_state["active_nav"] = tab
@@ -465,14 +483,30 @@ with st.sidebar:
 
     st.divider()
     with st.container(border=True):
-        for label, tab in _SECONDARY_NAV_ITEMS:
+        for key, en_label, tab in _SECONDARY_NAV_ITEMS:
             is_active = st.session_state["active_nav"] == tab
             if st.button(
-                label, key=f"nav_btn_{tab}", use_container_width=True,
+                _t(key, en_label), key=f"nav_btn_{tab}", use_container_width=True,
                 type="primary" if is_active else "secondary",
             ):
                 st.session_state["active_nav"] = tab
                 st.rerun()
+
+    # Language toggle -- EN/SW, affects both this static interface text (via
+    # _t(), above/below) and what the AI itself produces (threaded through as
+    # `language=` on every authoring-module call below; see
+    # app/i18n/translate.py's docstring for the two different mechanisms
+    # used for grounded vs. ungrounded content).
+    st.divider()
+    lang_choice = st.segmented_control(
+        _t("lang.toggle_label", "Language"), ["EN", "SW"],
+        default="SW" if st.session_state["ui_language"] == "sw" else "EN",
+        key="lang_toggle_widget",
+    )
+    new_language = "sw" if lang_choice == "SW" else "en"
+    if new_language != st.session_state["ui_language"]:
+        st.session_state["ui_language"] = new_language
+        st.rerun()
 
 selected = st.session_state["active_nav"]
 
@@ -480,15 +514,18 @@ if selected == _HOME:
     # Tabs already live in the sidebar, so this is just the brand hero --
     # name+icon, centered, then the one-line description 16.8mm below it
     # (2.1x the original 8mm gap), at 1/5 the size.
-    st.markdown(
-        '<div class="home-hero">'
-        + _brand_row("home")
-        + '<p class="brand-desc--home">'
+    _home_description_en = (
         "The CBC Lesson &amp; SBA Co-Pilot &mdash; run a classroom roleplay scenario, log and "
         "review practicum entries, or ask a "
         "grounded question about TIMEC rules &mdash; every citation here is checked against "
         "the real KICD/SBA/governance corpus before it's shown."
-        "</p>"
+    )
+    st.markdown(
+        '<div class="home-hero">'
+        + _brand_row("home")
+        + '<p class="brand-desc--home">'
+        + _t("home.description", _home_description_en)
+        + "</p>"
         "</div>",
         unsafe_allow_html=True,
     )
@@ -520,6 +557,7 @@ if selected == "Draft a section":
                     draft = draft_section(
                         cur, _get_gateway(), gen_query, top_k=int(gen_top_k),
                         grade_level=gen_grade or None, learning_area_name=gen_area or None,
+                        language=st.session_state["ui_language"],
                     )
             except Exception as e:
                 _friendly_gateway_error(e)
@@ -671,16 +709,17 @@ if selected == "Check grounding":
         st.code(format_report(result))
 
 if selected == "Ask about TIMEC rules":
-    st.subheader("Ask about TIMEC rules")
-    st.caption(
+    st.subheader(_t("timec.subheader", "Ask about TIMEC rules"))
+    st.caption(_t("timec.caption",
         "Ask a plain-language question about the Code of Regulations for Teachers, the Code "
         "of Conduct and Ethics, or the 2026 Amendment. Every answer is grounded in real "
         "excerpts and checked before it's shown -- an answer the corpus can't support comes "
         "back as not grounded, never a guess."
-    )
+    ))
     timec_query = st.text_input(
-        "Your question",
-        placeholder='e.g. "What is my probation period if I am on contract?"',
+        _t("timec.your_question", "Your question"),
+        placeholder=_t("timec.your_question_placeholder",
+                        'e.g. "What is my probation period if I am on contract?"'),
         key="timec_query",
     )
 
@@ -700,7 +739,7 @@ if selected == "Ask about TIMEC rules":
             "Governance excerpts to use", min_value=1, max_value=10, value=5, key="timec_top_k"
         )
 
-    if st.button("Ask", type="primary") and timec_query:
+    if st.button(_t("timec.ask", "Ask"), type="primary") and timec_query:
         with st.spinner("Checking the governance corpus..."):
             try:
                 with _cursor() as cur:
@@ -708,6 +747,7 @@ if selected == "Ask about TIMEC rules":
                         cur, _get_gateway(), timec_query, top_k=int(timec_top_k),
                         instrument_short_name=None if timec_instrument == "(any)" else timec_instrument,
                         allow_superseded=timec_allow_superseded,
+                        language=st.session_state["ui_language"],
                     )
             except Exception as e:
                 _friendly_gateway_error(e)
@@ -717,25 +757,28 @@ if selected == "Ask about TIMEC rules":
     timec_result = st.session_state.get("last_timec_result")
     if timec_result is not None:
         if not timec_result.retrieved_codes:
-            st.warning(
+            st.warning(_t("timec.no_content_warning",
                 "No relevant governance content found for this question -- it may not be "
                 "covered by CORT, CCE, or the 2026 Amendment, or try rephrasing."
-            )
+            ))
         else:
             if timec_result.grounded:
-                st.success(f"Grounded (passed on attempt {timec_result.attempts})")
+                st.success(
+                    _t("timec.grounded_success", "Grounded (passed on attempt {attempts})")
+                    .format(attempts=timec_result.attempts)
+                )
             else:
-                st.error(
+                st.error(_t("timec.grounded_error",
                     "I couldn't find a grounded answer to this in the governance corpus -- "
                     "try rephrasing, or this may not be covered yet."
-                )
+                ))
             st.write(timec_result.answer_text)
             st.caption(
                 f"Excerpts offered: {timec_result.retrieved_codes} · "
                 f"tokens in={timec_result.input_tokens} out={timec_result.output_tokens} · "
                 f"{timec_result.latency_seconds:.2f}s"
             )
-            with st.expander("Citation check"):
+            with st.expander(_t("timec.citation_check", "Citation check")):
                 for c in timec_result.grounding.citations:
                     if not c.verified:
                         st.write(f"❌ FABRICATED  `{c.code}`")
@@ -879,7 +922,8 @@ if selected == "TPAD Self-Assessment":
                                     with st.spinner("Generating coaching suggestions..."):
                                         try:
                                             result = generate_micro_coaching(
-                                                _get_gateway(), g, evidence_notes=notes_rows or None
+                                                _get_gateway(), g, evidence_notes=notes_rows or None,
+                                                language=st.session_state["ui_language"],
                                             )
                                         except Exception as e:
                                             _friendly_gateway_error(e)
@@ -965,27 +1009,27 @@ if selected == "TPAD Self-Assessment":
                 )
 
 if selected == "Classroom Simulator":
-    st.subheader("Classroom Simulator")
-    st.caption(
+    st.subheader(_t("cs.subheader", "Classroom Simulator"))
+    st.caption(_t("cs.caption",
         "Practice a roleplay scenario, then get reflective (Socratic) feedback -- never a score. "
         "This is informal practice coaching, not an official TSC/TTC/DTE assessment. The starter "
         "scenarios below are illustrative prompts written for this app, not a sourced official scenario bank."
-    )
+    ))
 
     scol1, scol2 = st.columns(2)
     with scol1:
-        sim_name = st.text_input("Your name", key="sim_name")
+        sim_name = st.text_input(_t("cs.your_name", "Your name"), key="sim_name")
     with scol2:
-        sim_role = st.selectbox("Your role", ["ttc_trainee", "jss_intern"], key="sim_role")
+        sim_role = st.selectbox(_t("cs.your_role", "Your role"), ["ttc_trainee", "jss_intern"], key="sim_role")
 
-    if st.button("Set up / switch trainee", key="sim_set_trainee") and sim_name:
+    if st.button(_t("cs.set_switch_trainee", "Set up / switch trainee"), key="sim_set_trainee") and sim_name:
         with _cursor() as cur:
             st.session_state["sim_trainee_id"] = get_or_create_teacher(cur, sim_name, role=sim_role)
         st.session_state.pop("sim_session", None)
 
     sim_trainee_id = st.session_state.get("sim_trainee_id")
     if sim_trainee_id is None:
-        st.info("Enter your name and role above to start a scenario.")
+        st.info(_t("cs.enter_name_role", "Enter your name and role above to start a scenario."))
     else:
         sim_session = st.session_state.get("sim_session")
 
@@ -996,21 +1040,31 @@ if selected == "Classroom Simulator":
             for s in scenarios:
                 by_category.setdefault(s["category"], []).append(s)
 
-            st.markdown("##### Pick a scenario")
-            options = ["(write my own scenario)"]
+            st.markdown(f"##### {_t('cs.pick_scenario', 'Pick a scenario')}")
+            # _WRITE_OWN is a stable English sentinel used for comparisons below
+            # -- translated for DISPLAY only, via format_func, so the toggle
+            # doesn't break this logic the way baking the translated text
+            # straight into `options` would (scenario titles themselves, from
+            # the DB, are left untranslated either way -- out of scope here,
+            # same as the rest of the seeded scenario bank).
+            _WRITE_OWN = "(write my own scenario)"
+            options = [_WRITE_OWN]
             option_to_scenario = {}
             for category, items in by_category.items():
                 for s in items:
                     label = f"[{category}] {s['title']}"
                     options.append(label)
                     option_to_scenario[label] = s
-            chosen = st.selectbox("Scenario", options, key="sim_scenario_choice")
+            chosen = st.selectbox(
+                "Scenario", options, key="sim_scenario_choice",
+                format_func=lambda o: _t("cs.write_own_scenario", _WRITE_OWN) if o == _WRITE_OWN else o,
+            )
 
             sim_scenario_id = None
             sim_custom_title = None
             sim_custom_text = None
             start_clicked = False
-            if chosen == "(write my own scenario)":
+            if chosen == _WRITE_OWN:
                 # Title and description are two separate fields: the title is just a short
                 # label for the session header and logbook entries (like the seeded
                 # scenarios' own title), while the description is the actual situation text
@@ -1020,25 +1074,26 @@ if selected == "Classroom Simulator":
                 # click.
                 with st.form("sim_start_custom_form", clear_on_submit=False):
                     sim_custom_title = st.text_input(
-                        "Scenario title (a short label, e.g. \"Learner caught copying homework\")",
+                        _t("cs.scenario_title_label",
+                           "Scenario title (a short label, e.g. \"Learner caught copying homework\")"),
                         key="sim_custom_title",
                     )
                     sim_custom_text = st.text_area(
-                        "Describe the situation (who's involved, what's happening)",
+                        _t("cs.describe_situation", "Describe the situation (who's involved, what's happening)"),
                         key="sim_custom_scenario",
                     )
-                    start_clicked = st.form_submit_button("Start scenario", type="primary")
+                    start_clicked = st.form_submit_button(_t("cs.start_scenario", "Start scenario"), type="primary")
             else:
                 scenario = option_to_scenario[chosen]
                 sim_scenario_id = scenario["id"]
                 st.info(scenario["scenario_setup"])
                 if scenario["is_illustrative"]:
-                    st.caption("Illustrative starter scenario, not an official document.")
-                start_clicked = st.button("Start scenario", type="primary", key="sim_start")
+                    st.caption(_t("cs.illustrative_note", "Illustrative starter scenario, not an official document."))
+                start_clicked = st.button(_t("cs.start_scenario", "Start scenario"), type="primary", key="sim_start")
 
             if start_clicked:
                 if sim_scenario_id is None and not sim_custom_text:
-                    st.warning("Pick a scenario or describe your own first.")
+                    st.warning(_t("cs.pick_warn", "Pick a scenario or describe your own first."))
                 else:
                     try:
                         with _cursor() as cur:
@@ -1047,18 +1102,22 @@ if selected == "Classroom Simulator":
                                 cur, gw, sim_trainee_id,
                                 scenario_id=sim_scenario_id,
                                 custom_scenario_text=sim_custom_text or None,
+                                language=st.session_state["ui_language"],
                             )
                     except Exception as e:
                         _friendly_gateway_error(e)
                     else:
                         st.session_state["sim_session"] = result
                         st.session_state["sim_scenario_label"] = (
-                            chosen if chosen != "(write my own scenario)"
+                            chosen if chosen != _WRITE_OWN
                             else (sim_custom_title or (sim_custom_text or "")[:60])
                         )
                         st.rerun()
         else:
-            st.markdown(f"##### Scenario: {st.session_state.get('sim_scenario_label', '')}")
+            st.markdown(
+                f"##### {_t('cs.scenario_label_prefix', 'Scenario:')} "
+                f"{st.session_state.get('sim_scenario_label', '')}"
+            )
             for turn in sim_session.transcript:
                 speaker = "assistant" if turn.role == "character" else "user"
                 with st.chat_message(speaker):
@@ -1070,60 +1129,72 @@ if selected == "Classroom Simulator":
                 # widget's session_state key after it's already been instantiated (Streamlit
                 # forbids that -- see StreamlitWidgetAlreadyInstantiatedError).
                 sim_reply_key = f"sim_reply_text_{len(sim_session.transcript)}"
-                sim_reply = st.text_input("Your response, in role as the teacher", key=sim_reply_key)
+                sim_reply = st.text_input(_t("cs.your_response", "Your response, in role as the teacher"),
+                                           key=sim_reply_key)
                 rcol1, rcol2 = st.columns(2)
                 with rcol1:
-                    if st.button("Send", key="sim_send") and sim_reply:
+                    if st.button(_t("cs.send", "Send"), key="sim_send") and sim_reply:
                         try:
                             with _cursor() as cur:
                                 gw = _get_gateway()
-                                result = continue_session(cur, gw, sim_session.session_id, sim_reply)
+                                result = continue_session(
+                                    cur, gw, sim_session.session_id, sim_reply,
+                                    language=st.session_state["ui_language"],
+                                )
                         except Exception as e:
                             _friendly_gateway_error(e)
                         else:
                             st.session_state["sim_session"] = result
                             st.rerun()
                 with rcol2:
-                    if st.button("End scenario & get feedback", key="sim_end"):
+                    if st.button(_t("cs.end_scenario", "End scenario & get feedback"), key="sim_end"):
                         try:
                             with _cursor() as cur:
                                 gw = _get_gateway()
-                                result = end_session(cur, gw, sim_session.session_id)
+                                result = end_session(
+                                    cur, gw, sim_session.session_id,
+                                    language=st.session_state["ui_language"],
+                                )
                         except Exception as e:
                             _friendly_gateway_error(e)
                         else:
                             st.session_state["sim_session"] = result
                             st.rerun()
             else:
-                st.markdown("##### Reflective feedback")
-                st.caption("Informal practice coaching -- not an official TSC/TTC/DTE assessment or score.")
+                st.markdown(f"##### {_t('cs.reflective_feedback', 'Reflective feedback')}")
+                st.caption(_t("cs.reflective_caption",
+                              "Informal practice coaching -- not an official TSC/TTC/DTE assessment or score."))
                 st.info(sim_session.feedback_text)
 
-                with st.expander("Mentor remarks (what will be shown if you save this to the logbook)"):
-                    st.caption(
+                with st.expander(_t("cs.mentor_remarks_expander",
+                        "Mentor remarks (what will be shown if you save this to the logbook)")):
+                    st.caption(_t("cs.mentor_remarks_caption",
                         "Informal practice-review notes, not a score or an official TSC/TTC/DTE assessment. "
                         "Where it genuinely applies, a remark is backed by a real, verified citation from the "
                         "Code of Regulations/Conduct corpus -- most scenarios won't have one, which is expected, "
                         "not a gap."
-                    )
+                    ))
                     if sim_session.mentor_remarks:
                         st.write(sim_session.mentor_remarks)
                         if sim_session.mentor_remarks_citations:
-                            st.caption("Verified citations -- expand to read the clause word-for-word:")
+                            st.caption(_t("cs.mentor_remarks_citations_caption",
+                                          "Verified citations -- expand to read the clause word-for-word:"))
                             _render_citation_clauses(sim_session.mentor_remarks_citations)
                         else:
-                            st.caption("No governance citations applied to this scenario.")
+                            st.caption(_t("cs.mentor_remarks_no_citations",
+                                          "No governance citations applied to this scenario."))
                         if sim_session.mentor_remarks_grounded is False:
-                            st.warning(
+                            st.warning(_t("cs.mentor_remarks_unverified_warning",
                                 "A citation here could not be verified even after a retry -- treat this as "
                                 "unverified and double-check before relying on it."
-                            )
+                            ))
                     else:
-                        st.caption("Not generated.")
+                        st.caption(_t("cs.mentor_remarks_not_generated", "Not generated."))
 
                 lcol1, lcol2 = st.columns(2)
                 with lcol1:
-                    if st.button("Save transcript to practicum logbook", key="sim_save_logbook"):
+                    if st.button(_t("cs.save_to_logbook", "Save transcript to practicum logbook"),
+                                 key="sim_save_logbook"):
                         with _cursor() as cur:
                             _record_input_signal_if_first_entry(cur, sim_trainee_id)
                             entry_id = create_logbook_entry(
@@ -1131,9 +1202,12 @@ if selected == "Classroom Simulator":
                                 title=f"Simulation: {st.session_state.get('sim_scenario_label', '')}",
                                 simulation_session_id=sim_session.session_id,
                             )
-                        st.success(f"Saved to your practicum logbook (entry {entry_id}).")
+                        st.success(
+                            _t("cs.saved_to_logbook", "Saved to your practicum logbook (entry {entry_id}).")
+                            .format(entry_id=entry_id)
+                        )
                 with lcol2:
-                    if st.button("Start a new scenario", key="sim_restart"):
+                    if st.button(_t("cs.start_new_scenario", "Start a new scenario"), key="sim_restart"):
                         st.session_state.pop("sim_session", None)
                         st.rerun()
 
@@ -1157,13 +1231,13 @@ def _render_unassigned_mentor_gate() -> str | None:
 
 
 if selected == "Unassigned Submissions":
-    st.subheader("Unassigned Submissions")
-    st.caption(
+    st.subheader(_t("unassigned.subheader", "Unassigned Submissions"))
+    st.caption(_t("unassigned.caption",
         "Practicum logbook entries nobody has picked up yet -- the mentor review queue. Your name "
         "here is asked separately from Practicum Logbook -> Mentor, so this page (like that one) "
         "stays blank until it's entered here; it's shared with the Reported Blockers page right "
         "below, since both sit in the same group."
-    )
+    ))
 
     lb_mentor_id = _render_unassigned_mentor_gate()
     if lb_mentor_id is None:
@@ -1190,12 +1264,12 @@ if selected == "Unassigned Submissions":
                     st.rerun()
 
 if selected == "Reported Blockers":
-    st.subheader("Reported Blockers")
-    st.caption(
+    st.subheader(_t("reported_blockers.subheader", "Reported Blockers"))
+    st.caption(_t("reported_blockers.caption",
         "Holton/CIPP Process signals -- environmental blockers trainees have reported (class size, "
         "missing resources, workload, etc.). Read-only; there's nothing to action here directly. "
         "Shares its name gate with Unassigned Submissions above."
-    )
+    ))
 
     lb_mentor_id = _render_unassigned_mentor_gate()
     if lb_mentor_id is None:
@@ -1214,12 +1288,12 @@ if selected == "Reported Blockers":
                 st.caption(_format_timestamp(b["recorded_at"]))
 
 if selected == "Blocker Insights":
-    st.subheader("Blocker Insights")
-    st.caption(
+    st.subheader(_t("blocker_insights.subheader", "Blocker Insights"))
+    st.caption(_t("blocker_insights.caption",
         "Aggregate view over every reported blocker, for a programme-level read rather than a "
         "case-by-case one -- no name gate, nothing actionable here, just the pattern across "
         "trainees. See Reported Blockers for the raw, per-entry list this is built from."
-    )
+    ))
 
     with _cursor() as cur:
         all_blockers = get_reported_blockers(cur, limit=2000)
@@ -1274,12 +1348,12 @@ if selected == "Blocker Insights":
             st.table({"Trainee": [t for t, _ in top_reporters], "Reports": [c for _, c in top_reporters]})
 
 if selected == "Practicum Logbook":
-    st.subheader("Practicum Logbook")
-    st.caption(
+    st.subheader(_t("logbook.subheader", "Practicum Logbook"))
+    st.caption(_t("logbook.caption",
         "Async remote review: trainees submit notes, lesson-plan reviews, and simulation transcripts; "
         "mentors/lecturers comment and set a review status. There's no fixed rubric behind this -- status "
         "is just a simple review-state marker a mentor sets after reading an entry."
-    )
+    ))
 
     logbook_view = st.radio("I am a...", ["Trainee", "Mentor", "Admin"], horizontal=True, key="logbook_view")
 

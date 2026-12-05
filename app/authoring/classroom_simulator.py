@@ -55,6 +55,7 @@ from psycopg.types.json import Json
 
 from app.gateway.model_gateway import ModelGateway
 from app.grounding.governance_grounding_gate import GroundingResult, check_grounding
+from app.i18n.translate import KISWAHILI_RESPONSE_INSTRUCTION, translate_to_kiswahili
 from app.privacy.redact import redact
 from app.retrieval.governance_retriever import search_passages
 
@@ -333,11 +334,16 @@ def _retrieve_merged_passages(cur, query_text: str, *, top_k: int) -> list[dict]
 
 
 def generate_mentor_remarks(cur, gateway: ModelGateway, session_id: str, *, top_k: int = 8,
-                             max_attempts: int = 2) -> tuple[str, list[str], bool]:
+                             max_attempts: int = 2, language: str = "en") -> tuple[str, list[str], bool]:
     """Generates the mentor-facing remarks for an ended session, grounded in
     the REAL Module 1 governance corpus where it genuinely applies (see
     module docstring). Returns (remarks_text, verified_citation_codes,
     grounded).
+
+    `language`: "en" (default) or "sw" -- same translate-after-grounding
+    pattern as governance_copilot.answer_question: the citation check below
+    always runs against the English remarks_text the model actually
+    produced; "sw" only translates the already-grounded text for display.
 
     `grounded` means: either (a) at least one real, non-fabricated,
     non-silently-superseded citation was used, or (b) none were retrieved as
@@ -389,6 +395,8 @@ def generate_mentor_remarks(cur, gateway: ModelGateway, session_id: str, *, top_
         # instruction is exactly what this check exists to catch.
         grounding_result = check_grounding(cur, remarks_text, require_at_least_one=False,
                                            allow_superseded=False)
+        if language == "sw" and remarks_text:
+            remarks_text = translate_to_kiswahili(gateway, remarks_text)
         return remarks_text, grounding_result.verified_codes, grounding_result.ok
 
     retrieved_codes = [p["citation_code"] for p in passages]
@@ -436,14 +444,23 @@ def generate_mentor_remarks(cur, gateway: ModelGateway, session_id: str, *, top_
             )
             user_prompt = f"Give me your mentor remarks now.\n\n[System correction]: {correction}"
 
+    if language == "sw" and remarks_text:
+        # Translate only -- grounding_result above was already computed
+        # against the English remarks_text.
+        remarks_text = translate_to_kiswahili(gateway, remarks_text)
+
     return remarks_text, grounding_result.verified_codes, grounding_result.ok
 
 
 def start_session(cur, gateway: ModelGateway, trainee_id: str, *, scenario_id: str | None = None,
-                   custom_scenario_text: str | None = None) -> SessionResult:
+                   custom_scenario_text: str | None = None, language: str = "en") -> SessionResult:
     """Creates a session row and generates the character's opening line.
     Exactly one of scenario_id/custom_scenario_text must be given (DB CHECK
-    enforces this too)."""
+    enforces this too).
+
+    `language`: "en" (default) or "sw" -- asks the model to roleplay directly
+    in Kiswahili rather than translating afterward; see module docstring on
+    why there's no grounding gate for the roleplay itself to protect."""
     if (scenario_id is None) == (custom_scenario_text is None):
         raise ValueError("Pass exactly one of scenario_id or custom_scenario_text")
 
@@ -465,6 +482,8 @@ def start_session(cur, gateway: ModelGateway, trainee_id: str, *, scenario_id: s
     system_prompt = _CHARACTER_SYSTEM_PROMPT.format(
         scenario_setup=redact(scenario["scenario_setup"]), character_brief=scenario["character_brief"],
     )
+    if language == "sw":
+        system_prompt += KISWAHILI_RESPONSE_INSTRUCTION
     response = gateway.complete(
         system_prompt,
         "Begin the scenario in character now, with your opening line or action.",
@@ -477,9 +496,10 @@ def start_session(cur, gateway: ModelGateway, trainee_id: str, *, scenario_id: s
     return SessionResult(session_id=session_id, transcript=transcript, latest_character_line=opening_line)
 
 
-def continue_session(cur, gateway: ModelGateway, session_id: str, trainee_message: str) -> SessionResult:
+def continue_session(cur, gateway: ModelGateway, session_id: str, trainee_message: str,
+                      *, language: str = "en") -> SessionResult:
     """Appends the trainee's turn, generates the character's next response,
-    and persists both."""
+    and persists both. `language`: see start_session's identical parameter."""
     scenario = _get_session_scenario(cur, session_id)
     transcript = scenario["transcript"]
     transcript.append(SimulationTurn(role="trainee", text=trainee_message))
@@ -487,6 +507,8 @@ def continue_session(cur, gateway: ModelGateway, session_id: str, trainee_messag
     system_prompt = _CHARACTER_SYSTEM_PROMPT.format(
         scenario_setup=redact(scenario["scenario_setup"]), character_brief=scenario["character_brief"],
     )
+    if language == "sw":
+        system_prompt += KISWAHILI_RESPONSE_INSTRUCTION
     # Redacted here, at the gateway boundary -- this is the trainee's own live
     # roleplay dialogue (just-appended trainee_message included, since it's
     # already part of `transcript` above), which can easily name a learner
@@ -507,11 +529,17 @@ def continue_session(cur, gateway: ModelGateway, session_id: str, trainee_messag
     return SessionResult(session_id=session_id, transcript=transcript, latest_character_line=character_line)
 
 
-def end_session(cur, gateway: ModelGateway, session_id: str) -> SessionResult:
+def end_session(cur, gateway: ModelGateway, session_id: str, *, language: str = "en") -> SessionResult:
     """Marks the session ended, generates Socratic (not graded) feedback for
     the trainee, and separately generates grounded mentor remarks (see
     generate_mentor_remarks() and the module docstring for why these are two
-    different things with two different trust levels)."""
+    different things with two different trust levels).
+
+    `language`: "en" (default) or "sw". Applied to both calls below, but by
+    two different mechanisms matching each one's own trust level -- direct
+    Kiswahili generation for the ungrounded trainee feedback (nothing to
+    protect by generating in English first), translate-after-grounding for
+    the mentor remarks (see generate_mentor_remarks's own docstring)."""
     scenario = _get_session_scenario(cur, session_id)
     transcript = scenario["transcript"]
 
@@ -521,6 +549,8 @@ def end_session(cur, gateway: ModelGateway, session_id: str) -> SessionResult:
         scenario_setup=redact(scenario["scenario_setup"]),
         transcript_text=redact(_format_transcript(transcript)),
     )
+    if language == "sw":
+        system_prompt += KISWAHILI_RESPONSE_INSTRUCTION
     response = gateway.complete(system_prompt, "Give me your reflective questions and feedback now.")
     feedback_text = response.text.strip()
 
@@ -533,7 +563,7 @@ def end_session(cur, gateway: ModelGateway, session_id: str) -> SessionResult:
     )
 
     mentor_remarks, mentor_remarks_citations, mentor_remarks_grounded = generate_mentor_remarks(
-        cur, gateway, session_id,
+        cur, gateway, session_id, language=language,
     )
     cur.execute(
         "UPDATE simulation_sessions SET mentor_remarks = %s, mentor_remarks_citations = %s, "

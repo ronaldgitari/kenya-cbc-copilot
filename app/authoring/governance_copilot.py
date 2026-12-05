@@ -49,6 +49,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from app.gateway.model_gateway import ModelGateway
 from app.grounding.governance_grounding_gate import GroundingResult, check_grounding
+from app.i18n.translate import translate_to_kiswahili
 from app.privacy.redact import redact
 from app.retrieval.governance_retriever import search_passages
 
@@ -132,7 +133,7 @@ def _build_context_block(passages: list[dict]) -> str:
 
 def answer_question(cur, gateway: ModelGateway, question: str, *, top_k: int = 5,
                      instrument_short_name: str | None = None, allow_superseded: bool = False,
-                     max_attempts: int = 2) -> AnswerResult:
+                     max_attempts: int = 2, language: str = "en") -> AnswerResult:
     """Retrieves relevant governance passages, answers the question with them,
     and grounds the result before returning. `cur` is a psycopg cursor (shared
     with retrieval and grounding -- no separate connection opened here).
@@ -142,6 +143,12 @@ def answer_question(cur, gateway: ModelGateway, question: str, *, top_k: int = 5
     see governance_grounding_gate.check_grounding()'s own docstring. Default
     False, because the common failure mode this whole module exists to avoid
     is answering a teacher's current-eligibility question with outdated law.
+
+    `language`: "en" (default) or "sw". Grounding ALWAYS happens against the
+    English answer the model actually produced -- `language="sw"` only
+    translates the already-grounded `answer_text` for display afterward (see
+    app/i18n/translate.py's docstring for why this order matters). Citations
+    in `result.grounding` are computed from the English text either way.
     """
     passages = search_passages(cur, question, top_k=top_k, instrument_short_name=instrument_short_name)
     if not passages:
@@ -204,6 +211,11 @@ def answer_question(cur, gateway: ModelGateway, question: str, *, top_k: int = 5
                 f"and about never stating a replacement code's content unless its own excerpt was given."
             )
             user_prompt = f"{redact(question)}\n\n[System correction]: {correction}"
+
+    if language == "sw" and answer_text:
+        # Translate only -- grounding_result above was already computed
+        # against the English answer_text, and stays that way.
+        answer_text = translate_to_kiswahili(gateway, answer_text)
 
     return AnswerResult(
         answer_text=answer_text,

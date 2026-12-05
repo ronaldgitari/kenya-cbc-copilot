@@ -35,6 +35,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
 from app.gateway.model_gateway import ModelGateway
+from app.i18n.translate import KISWAHILI_RESPONSE_INSTRUCTION
 from app.privacy.redact import redact
 from app.retrieval.tpad_retriever import get_ratings, get_standards_with_indicators
 
@@ -179,10 +180,17 @@ def detect_declining_trend(cur, appraisal_period_id: str, *, min_drop: int = 2) 
     return flags
 
 
-def generate_micro_coaching(gateway: ModelGateway, gap: GapFlag, evidence_notes: list[str] | None = None) -> CoachingResult:
+def generate_micro_coaching(gateway: ModelGateway, gap: GapFlag, evidence_notes: list[str] | None = None,
+                             *, language: str = "en") -> CoachingResult:
     """Calls the model gateway for 2-4 practical, specific coaching
     suggestions for one flagged indicator. No grounding gate -- see module
-    docstring for why this is a scope-discipline prompt, not a citation one."""
+    docstring for why this is a scope-discipline prompt, not a citation one.
+
+    `language`: "en" (default) or "sw". Unlike the grounded modules
+    (governance_copilot, authoring_copilot), this asks the model to respond
+    in Kiswahili directly rather than translating afterward -- there's no
+    citation here to protect by generating in English first (see this
+    module's own docstring and app/i18n/translate.py's)."""
     evidence_block = ""
     if evidence_notes:
         # Redacted here, at the gateway boundary -- these are the teacher's
@@ -195,6 +203,8 @@ def generate_micro_coaching(gateway: ModelGateway, gap: GapFlag, evidence_notes:
         standard_title=gap.standard_title, ordinal=gap.ordinal, description=gap.description,
         rating=gap.appraisee_rating, evidence_block=evidence_block,
     )
+    if language == "sw":
+        system_prompt += KISWAHILI_RESPONSE_INSTRUCTION
     response = gateway.complete(system_prompt, "Give me suggestions to improve on this indicator.")
 
     return CoachingResult(
