@@ -195,8 +195,32 @@ st.markdown(
     .brand-icon--sidebar { height: 1.6rem; width: auto; display: block; }
     .brand-text--sidebar { font-size: 1.3rem; font-weight: 700; line-height: 1; white-space: nowrap; }
     .brand-icon--home { height: 5rem; width: auto; display: block; }
-    .brand-text--home { font-size: 5rem; font-weight: 700; line-height: 1; white-space: nowrap; }
-    .brand-desc--home { font-size: 1rem; line-height: 1.5; margin-top: 8mm; max-width: 54ch; }
+    .brand-text--home {
+        font-size: 5rem;
+        font-weight: 700;
+        line-height: 1;
+        white-space: nowrap;
+        letter-spacing: -0.02em;
+    }
+    /* Home hero -- centered both ways within the content pane, as its own
+       section rather than text pinned to the top-left. */
+    .home-hero {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        min-height: 60vh;
+    }
+    .home-hero .brand-row--home { justify-content: center; }
+    .brand-desc--home {
+        font-size: 1rem;
+        line-height: 1.5;
+        /* 2.1x the original 8mm gap */
+        margin-top: 16.8mm;
+        max-width: 54ch;
+        opacity: 0.72;
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -438,15 +462,18 @@ selected = st.session_state["active_nav"]
 
 if selected == _HOME:
     # Tabs already live in the sidebar, so this is just the brand hero --
-    # name+icon, then the one-line description 8mm below it, at 1/5 the size.
+    # name+icon, centered, then the one-line description 16.8mm below it
+    # (2.1x the original 8mm gap), at 1/5 the size.
     st.markdown(
-        _brand_row("home")
+        '<div class="home-hero">'
+        + _brand_row("home")
         + '<p class="brand-desc--home">'
         "The CBC Lesson &amp; SBA Co-Pilot &mdash; run a classroom roleplay scenario, log and "
         "review practicum entries, or ask a "
         "grounded question about TIMEC rules &mdash; every citation here is checked against "
         "the real KICD/SBA/governance corpus before it's shown."
-        "</p>",
+        "</p>"
+        "</div>",
         unsafe_allow_html=True,
     )
 
