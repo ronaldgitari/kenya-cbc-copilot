@@ -1,0 +1,23 @@
+[theme]
+# base picks which variant loads before the viewer's own choice is known;
+# the viewer can still switch Light / Dark / "Use system setting" from the
+# app's Settings menu (hamburger menu, top right) once it's running --
+# that picker is Streamlit's own, nothing extra to build for it.
+base = "light"
+font = "sans serif"
+
+[theme.light]
+primaryColor = "#FF4B4B"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F3F1EC"
+textColor = "#1C1E21"
+
+[theme.dark]
+# Same brand red, lightened for contrast on a dark ground -- matches the
+# --clay-soft dark-mode accent already used in the slide deck. Background/
+# text values likewise mirror the deck's --ink/--cream so the product reads
+# as one brand whether you're looking at the deck or the live app.
+primaryColor = "#FF8686"
+backgroundColor = "#0E1117"
+secondaryBackgroundColor = "#1C1F26"
+textColor = "#F0F2F6"
