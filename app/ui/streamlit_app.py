@@ -152,7 +152,9 @@ st.markdown(
         border-radius: 8px !important;
     }
     section[data-testid="stSidebar"] {
-        border-right: 1px solid #ECE8E0;
+        /* neutral, theme-agnostic divider -- a hardcoded hex here would look
+           wrong in whichever of light/dark mode it wasn't tuned for */
+        border-right: 1px solid rgba(128, 128, 128, 0.25);
     }
     /* Streamlit's own icon glyphs (sidebar collapse arrow, button icons, etc.)
        are rendered via a ligature icon font -- forcing our font onto them
