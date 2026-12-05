@@ -1,0 +1,1194 @@
+"""Teacher-facing Streamlit UI for the CBC Lesson & SBA Co-Pilot.
+
+A teacher can search the ingested curriculum (by code, by keyword, or
+semantically), draft a grounded lesson-plan section from it, and save the
+result. "Draft a section" calls the Author stage's model-gateway step
+(authoring_copilot.draft_section) and runs every draft through
+grounding_gate.py before it can be shown or saved -- a draft that fails
+grounding is shown as failed, never silently cleaned up.
+
+The model gateway's billing issue (previously blocking this tab) was
+resolved 2026-12-03; generation was confirmed working against the real
+database and gateway on 2026-12-04.
+
+"Ask about TIMEC rules" (added 2026-12-04) is Module 1's governance
+co-pilot, surfaced here rather than as a separate app -- same reasoning as
+every other tab: one app a teacher already has open, one set of UI
+conventions (spinner -> success/error on .grounded -> citation expander)
+rather than a second thing to learn. It calls
+governance_copilot.answer_question(), which carries its own extra
+citation flags (SUPERSEDED, PARTIAL AMENDMENT) on top of the plain
+verified/fabricated check the curriculum tabs use -- see that module's
+docstring for why. `allow_superseded` defaults off and is deliberately
+tucked behind "Advanced": letting a teacher casually toggle "show me
+outdated law too" risks them walking away with wrong current-law
+information, which is the one failure mode this whole module exists to
+prevent.
+
+"TPAD Self-Assessment" (added 2026-12-04) is Module 3 -- a teacher rates
+themselves against the 5 TPAD Teaching Standards (app.retrieval.tpad_retriever
+/ app.authoring.tpad_coach), gets rule-based gap/trend flags plus optional
+model-generated micro-coaching for anything flagged "low", and can export an
+evidence portfolio (PDF/Word) to print or manually upload to TSC's TPAD
+portal -- there's no live portal integration (confirmed closed, no public
+API, 2026-12-04). This tab has no grounding gate: nothing here is a
+regulatory citation to verify, it's the teacher's own self-assessment data
+plus generic coaching advice (see tpad_coach.py's docstring for that
+distinction). The subtotal/aggregate/annual score columns from the paper
+form are deliberately NOT shown here -- see migration 006's own note on why
+that formula isn't implemented.
+
+"Classroom Simulator" and "Practicum Logbook" (added 2026-12-04) are Module
+4 -- structurally different from Modules 1-3: there is no corpus or rubric
+to ground anything against here (the user confirmed, 2026-12-04, there's no
+fixed practicum assessment rubric or scenario bank to build from), so the
+simulator (app.authoring.classroom_simulator) runs the model strictly as an
+in-character roleplay partner during the scenario, then gives Socratic
+(question-based, never graded) feedback once a session ends -- never
+presented as an official TSC/TTC/DTE assessment. The starter scenarios
+offered are Claude-written illustrative prompts (simulation_scenarios.
+is_illustrative), not a sourced official document. The logbook
+(app.storage.practicum_store) is the async review container the project
+handoff describes: a trainee's entries (lesson-plan links, saved simulation
+transcripts, or general notes) with a threaded comment log a mentor reviews
+remotely and marks reviewed/needs-revision -- again no grading rubric behind
+that status, just a review-workflow state.
+
+Run with:  streamlit run app/ui/streamlit_app.py
+"""
+import sys
+import tempfile
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
+import streamlit as st
+
+from app.authoring.authoring_copilot import draft_section
+from app.authoring.classroom_simulator import (
+    continue_session,
+    end_session,
+    get_session,
+    list_scenarios,
+    start_session,
+)
+from app.authoring.governance_copilot import answer_question
+from app.authoring.tpad_coach import (
+    detect_declining_trend,
+    find_incomplete_ratings,
+    flag_gaps,
+    generate_micro_coaching,
+)
+from app.config import load_config
+from app.evaluation.telemetry import (
+    record_context_signal,
+    record_input_signal,
+    record_process_signal,
+    record_product_signal,
+)
+from app.export.tpad_portfolio_export import export_portfolio_docx, export_portfolio_pdf
+from app.gateway.model_gateway import ModelGateway
+from app.grounding.grounding_gate import check_grounding, format_report
+from app.retrieval.curriculum_retriever import (
+    get_node_by_code,
+    search_nodes_by_title,
+    search_passages,
+)
+from app.retrieval.governance_retriever import get_provision_by_code, get_schedule_by_code
+from app.retrieval.tpad_retriever import (
+    add_evidence_note,
+    get_or_create_appraisal_period,
+    get_ratings,
+    get_standards_with_indicators,
+    upsert_learner_progress,
+    upsert_rating,
+)
+from app.storage.plan_store import get_or_create_teacher, save_lesson_plan
+from app.storage.practicum_store import (
+    add_comment,
+    assign_mentor,
+    create_logbook_entry,
+    get_comments,
+    get_entries_for_mentor,
+    get_entries_for_trainee,
+    get_unassigned_entries,
+    set_entry_status,
+)
+
+st.set_page_config(page_title="CBC Lesson & SBA Co-Pilot", layout="wide")
+
+
+@st.cache_resource
+def _get_connection():
+    import psycopg
+    config = load_config()
+    return psycopg.connect(config.db.dsn, autocommit=True)
+
+
+def _cursor():
+    return _get_connection().cursor()
+
+
+@st.cache_resource
+def _get_gateway():
+    config = load_config()
+    return ModelGateway(config.gateway)
+
+
+def _friendly_gateway_error(exc: Exception) -> None:
+    """Shown instead of letting a model-gateway failure (timeout, rate limit,
+    network blip, DB hiccup) crash the whole Streamlit run with a raw
+    traceback. Only the exception's TYPE is shown, never str(exc) -- an API
+    client's error text can carry request/auth details, and this project has
+    already had one API key exposed and rotated after being pasted somewhere
+    it shouldn't have been. Whoever runs the service checks its own logs for
+    the full detail; nothing sensitive goes to the browser."""
+    st.error(
+        f"Something went wrong talking to the model service or database ({type(exc).__name__}). "
+        "This is usually transient (a timeout, a rate limit, a brief network blip) -- try again "
+        "in a moment. If it keeps happening, check the service's own logs on the server."
+    )
+
+
+def _record_input_signal_if_first_entry(cur, trainee_id: str) -> None:
+    """Holton/CIPP Input signal: a snapshot of a trainee's TPAD readiness,
+    taken once -- the moment their FIRST practicum logbook entry is
+    created (checked by looking at their entries BEFORE this call site
+    creates the new one). Wrapped so a telemetry hiccup never blocks or
+    undoes the entry save itself, same reasoning as the Context signal's
+    own wrapping below."""
+    try:
+        if not get_entries_for_trainee(cur, trainee_id, limit=1):
+            record_input_signal(cur, trainee_id)
+    except Exception as exc:
+        st.warning(
+            f"Entry saved, but the evaluation signal wasn't recorded ({type(exc).__name__}). "
+            "Not a problem for the entry itself."
+        )
+
+
+def _format_timestamp(ts) -> str:
+    """Natural, concise display for a submitted_at/reviewed_at value --
+    psycopg returns a real datetime for a TIMESTAMPTZ column, so this just
+    formats it (e.g. "4 Dec 2026, 2:53 PM") instead of the long default
+    str(datetime) repr (e.g. "2026-12-04 14:53:07.123456+03:00")."""
+    if ts is None:
+        return ""
+    try:
+        return ts.strftime("%-d %b %Y, %-I:%M %p")
+    except (AttributeError, ValueError):
+        return str(ts)
+
+
+_UNASSIGNED_OVERDUE_DAYS = 4
+
+
+def _is_overdue(submitted_at, days: int = _UNASSIGNED_OVERDUE_DAYS) -> bool:
+    """True once a still-unassigned submission has been sitting for more
+    than `days` days. submitted_at is a tz-aware TIMESTAMPTZ value from
+    psycopg; compares against "now" in the same (UTC) timezone rather than
+    a naive datetime.now(), which would raise on the subtraction."""
+    if submitted_at is None:
+        return False
+    try:
+        return (datetime.now(timezone.utc) - submitted_at).days >= days
+    except TypeError:
+        return False
+
+
+def _render_citation_clauses(codes: list[str]) -> None:
+    """Renders one expander per cited governance code, each showing the
+    clause's full verbatim text -- the functional equivalent of a hyperlink
+    to the source clause (there's no public URL for an individual CORT/CCE
+    regulation to link to). Always looked up FRESH from the database rather
+    than any copy saved at generation time, so if the corpus is ever
+    corrected or a provision is later superseded, this always reflects the
+    current real row -- same exact-match discipline as the grounding gate
+    itself (get_provision_by_code/get_schedule_by_code), never a cached or
+    re-typed copy of the text."""
+    for code in codes:
+        with _cursor() as cur:
+            is_schedule = "-SCH" in code
+            node = get_schedule_by_code(cur, code) if is_schedule else get_provision_by_code(cur, code)
+        if node is None:
+            st.caption(f"⚠️ `{code}` -- could not be looked up (may have been removed from the corpus).")
+            continue
+        flags = []
+        if node.get("status") == "superseded":
+            flags.append(f"SUPERSEDED, replaced by {node['replacement_citation_code']}"
+                         if node.get("replacement_citation_code") else "SUPERSEDED")
+        if node.get("is_partial_amendment"):
+            flags.append("PARTIAL AMENDMENT -- not the full text of the regulation it touches")
+        flag_str = f"  ⚠️ {', '.join(flags)}" if flags else ""
+        title = node.get("margin_title") or (f"{node.get('schedule_ordinal', '')} Schedule" if is_schedule else "")
+        with st.expander(f"📖 {code} -- {title}{flag_str}"):
+            # source_page is never populated anywhere in the governance ingestion pipeline (confirmed --
+            # it's nullable and no loader sets it, for CORT either, not just CCE), so showing "p.None"
+            # would overstate precision this corpus doesn't actually have. Show the source document alone
+            # rather than a page number that was never real.
+            source_line = node.get("source_document", "")
+            if node.get("source_page"):
+                source_line += f", p.{node['source_page']}"
+            st.caption(source_line)
+            st.write(node["content_summary"] if is_schedule else node["full_text"])
+
+
+def _render_simulation_transcript(session_detail: dict) -> None:
+    """Shared by both logbook views (trainee + mentor) for a saved
+    simulation_transcript entry -- the transcript, the trainee-facing
+    Socratic feedback, and the separate, grounded mentor remarks (see
+    classroom_simulator.generate_mentor_remarks())."""
+    for turn in session_detail["transcript"]:
+        st.markdown(f"**{turn.role}:** {turn.text}")
+    if session_detail["feedback_text"]:
+        st.markdown("###### Reflective feedback (trainee-facing)")
+        st.info(session_detail["feedback_text"])
+    if session_detail["mentor_remarks"]:
+        st.markdown("###### Mentor remarks")
+        st.caption(
+            "Informal practice-review notes, not a score or an official TSC/TTC/DTE assessment. Citations, "
+            "where present, are verified against the real Code of Regulations/Conduct corpus."
+        )
+        st.write(session_detail["mentor_remarks"])
+        if session_detail["mentor_remarks_citations"]:
+            st.caption("Verified citations -- expand to read the clause word-for-word:")
+            _render_citation_clauses(session_detail["mentor_remarks_citations"])
+        else:
+            st.caption("No governance citations applied to this scenario.")
+        if session_detail["mentor_remarks_grounded"] is False:
+            st.warning(
+                "A citation here could not be verified even after a retry -- treat this as unverified."
+            )
+
+
+st.title("CBC Lesson & SBA Co-Pilot")
+st.caption(
+    "Run a classroom roleplay scenario, log and review practicum entries, or ask a "
+    "grounded question about TIMEC rules -- every citation here is checked against "
+    "the real KICD/SBA/governance corpus before it's shown."
+)
+
+# Left-hand vertical nav (Claude-UI-style), replacing the old horizontal
+# st.tabs() row. Only 3 of the 8 sections are reachable from here --
+# "Draft a section", "Search curriculum", "Look up a code", "Check grounding"
+# and "TPAD Self-Assessment" are deliberately hidden from navigation per
+# request (2026-12-04), not removed: each one's code is still below, just
+# gated behind an `if selected == ...` that nothing in the sidebar can ever
+# select. Re-adding a hidden section back to daily use is a one-line change
+# to _NAV_ITEMS below.
+#
+# The collapse behaviour asked for ("a minimize icon to hide them") is
+# Streamlit's own built-in sidebar chevron -- it already collapses whatever
+# is placed in st.sidebar, so nothing custom is needed to get that.
+_NAV_ITEMS = ["🎭 Classroom Simulator", "📔 Practicum Logbook", "📜 Ask about TIMEC rules"]
+_NAV_LABEL_TO_TAB = {
+    "🎭 Classroom Simulator": "Classroom Simulator",
+    "📔 Practicum Logbook": "Practicum Logbook",
+    "📜 Ask about TIMEC rules": "Ask about TIMEC rules",
+}
+
+with st.sidebar:
+    st.markdown("### CBC Co-Pilot")
+    nav_choice = st.radio(
+        "Go to", _NAV_ITEMS, label_visibility="collapsed", key="nav_choice",
+    )
+
+selected = _NAV_LABEL_TO_TAB[nav_choice]
+
+if selected == "Draft a section":
+    st.subheader("Draft a grounded lesson-plan section")
+    st.caption(
+        "Retrieves relevant curriculum content, drafts from it, and checks every citation "
+        "before showing it to you. A draft that fails grounding is shown as failed, never "
+        "silently cleaned up -- and can't be saved."
+    )
+    gen_query = st.text_input(
+        "What should this section cover?",
+        placeholder='e.g. "a short activity for introducing yourself politely"',
+        key="gen_query",
+    )
+    gcol1, gcol2, gcol3 = st.columns(3)
+    with gcol1:
+        gen_top_k = st.number_input("Curriculum excerpts to use", min_value=1, max_value=10, value=3, key="gen_top_k")
+    with gcol2:
+        gen_grade = st.text_input("Grade (optional)", placeholder="Grade 7", key="gen_grade")
+    with gcol3:
+        gen_area = st.text_input("Learning area (optional)", placeholder="English", key="gen_area")
+
+    if st.button("Draft section", type="primary") and gen_query:
+        with st.spinner("Retrieving curriculum content and drafting..."):
+            try:
+                with _cursor() as cur:
+                    draft = draft_section(
+                        cur, _get_gateway(), gen_query, top_k=int(gen_top_k),
+                        grade_level=gen_grade or None, learning_area_name=gen_area or None,
+                    )
+            except Exception as e:
+                _friendly_gateway_error(e)
+            else:
+                st.session_state["last_draft"] = draft
+                st.session_state["last_draft_query"] = gen_query
+
+    draft = st.session_state.get("last_draft")
+    if draft is not None:
+        if not draft.retrieved_codes:
+            st.warning("No relevant curriculum content found for this query -- nothing was drafted.")
+        else:
+            if draft.grounded:
+                st.success(f"Grounded (passed on attempt {draft.attempts})")
+            else:
+                st.error(f"NOT grounded after {draft.attempts} attempt(s) -- see citations below.")
+            st.write(draft.draft_text)
+            st.caption(
+                f"Curriculum excerpts offered: {draft.retrieved_codes} · "
+                f"tokens in={draft.input_tokens} out={draft.output_tokens} · "
+                f"{draft.latency_seconds:.2f}s"
+            )
+            with st.expander("Citation check"):
+                for c in draft.grounding.citations:
+                    mark = "✅" if c.verified else "❌ FABRICATED"
+                    st.write(f"{mark}  `{c.code}`" + (f" — {c.node['title']}" if c.node else ""))
+
+            if draft.grounded:
+                st.divider()
+                st.caption("Save this as a lesson plan draft")
+                scol1, scol2 = st.columns([2, 1])
+                with scol1:
+                    author_name = st.text_input("Your name", key="author_name")
+                with scol2:
+                    plan_title = st.text_input("Title", value=st.session_state.get("last_draft_query", ""), key="plan_title")
+                if st.button("Save draft"):
+                    if not (author_name and plan_title):
+                        st.warning("Enter your name and a title first.")
+                    else:
+                        try:
+                            with _cursor() as cur:
+                                author_id = get_or_create_teacher(cur, author_name)
+                                save_result = save_lesson_plan(
+                                    cur, author_id=author_id, title=plan_title,
+                                    content={
+                                        "draft_text": draft.draft_text,
+                                        "query": st.session_state.get("last_draft_query", ""),
+                                        "retrieved_codes": draft.retrieved_codes,
+                                    },
+                                    cited_codes=draft.grounding.verified_codes,
+                                )
+                        except Exception as e:
+                            _friendly_gateway_error(e)
+                        else:
+                            st.success(
+                                f"Saved as lesson plan `{save_result['lesson_plan_id']}`, "
+                                f"linked to {len(save_result['linked_codes'])} curriculum code(s)."
+                            )
+                            if save_result["missing_codes"]:
+                                st.warning(f"Could not link: {save_result['missing_codes']}")
+
+if selected == "Search curriculum":
+    st.subheader("Find relevant curriculum content")
+    query = st.text_input(
+        "What are you looking for?",
+        placeholder='e.g. "how can learners introduce themselves and others politely"',
+    )
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        top_k = st.number_input("Results", min_value=1, max_value=20, value=5)
+    with col2:
+        passage_type = st.selectbox(
+            "Passage type",
+            ["(any)", "rationale", "suggested_activity", "assessment_guidance", "sba_rubric_text"],
+        )
+    with col3:
+        search_mode = st.radio("Mode", ["Semantic", "Title keyword"], horizontal=True)
+
+    if st.button("Search", type="primary") and query:
+        with st.spinner("Searching..."):
+            with _cursor() as cur:
+                if search_mode == "Semantic":
+                    pt = None if passage_type == "(any)" else passage_type
+                    results = search_passages(cur, query, top_k=int(top_k), passage_type=pt)
+                    if not results:
+                        st.info("No results.")
+                    for r in results:
+                        with st.container(border=True):
+                            st.markdown(
+                                f"**{r['code']}** — {r['title']}  \n"
+                                f"*Theme {r['theme_code']}: {r['theme_title']}* · "
+                                f"{r['grade_level']} {r['learning_area_name']} · "
+                                f"distance `{r['distance']:.4f}`"
+                            )
+                            st.caption(f"{r['passage_type']}, source page {r['source_page']}")
+                            st.write(r["passage_text"])
+                else:
+                    results = search_nodes_by_title(cur, query, limit=int(top_k))
+                    if not results:
+                        st.info("No results.")
+                    for n in results:
+                        with st.container(border=True):
+                            st.markdown(
+                                f"**{n['code']}** — {n['title']}  \n"
+                                f"*Theme {n['theme_code']}: {n['theme_title']}* · "
+                                f"{n['grade_level']} {n['learning_area_name']}"
+                            )
+                            if n["key_inquiry_questions"]:
+                                st.caption("Key Inquiry Questions: " + "; ".join(n["key_inquiry_questions"]))
+
+if selected == "Look up a code":
+    st.subheader("Exact-match lookup")
+    st.caption("The same check a generated citation has to pass -- if it's not here, it's fabricated.")
+    code = st.text_input("KICD code", placeholder="e.g. G7-ENG-1.1.1")
+    if st.button("Look up") and code:
+        with _cursor() as cur:
+            node = get_node_by_code(cur, code.strip())
+        if node is None:
+            st.error(f"NOT FOUND: '{code}' does not exist in curriculum_hierarchy.")
+        else:
+            st.success(f"Found: {node['title']} ({node['node_type']})")
+            st.json({
+                "code": node["code"],
+                "theme": f"{node['theme_code']} {node['theme_title']}",
+                "grade_level": node["grade_level"],
+                "learning_area": node["learning_area_name"],
+                "key_inquiry_questions": node["key_inquiry_questions"],
+                "core_competencies": node["core_competencies"],
+                "core_values": node["core_values"],
+                "pcis": node["pcis"],
+                "source": f"{node['source_document']} p.{node['source_page']}",
+            })
+
+if selected == "Check grounding":
+    st.subheader("Check a piece of text for fabricated citations")
+    st.caption(
+        "Paste anything that cites KICD codes (e.g. a draft lesson plan). Every "
+        "code found gets checked against the real curriculum_hierarchy table."
+    )
+    text = st.text_area("Text to check", height=200)
+    require_citation = st.checkbox("Require at least one citation", value=True)
+    if st.button("Check grounding") and text:
+        with _cursor() as cur:
+            result = check_grounding(cur, text, require_at_least_one=require_citation)
+        if result.ok:
+            st.success("PASS")
+        else:
+            st.error("FAIL")
+        st.code(format_report(result))
+
+if selected == "Ask about TIMEC rules":
+    st.subheader("Ask about TIMEC rules")
+    st.caption(
+        "Ask a plain-language question about the Code of Regulations for Teachers, the Code "
+        "of Conduct and Ethics, or the 2026 Amendment. Every answer is grounded in real "
+        "excerpts and checked before it's shown -- an answer the corpus can't support comes "
+        "back as not grounded, never a guess."
+    )
+    timec_query = st.text_input(
+        "Your question",
+        placeholder='e.g. "What is my probation period if I am on contract?"',
+        key="timec_query",
+    )
+
+    with st.expander("Advanced"):
+        timec_instrument = st.selectbox(
+            "Restrict to one instrument (optional)",
+            ["(any)", "CORT_2015", "CCE_2015", "CORT_AMEND_2026"],
+            key="timec_instrument",
+        )
+        timec_allow_superseded = st.checkbox(
+            "Allow citing superseded law (only for a deliberately historical question, "
+            "e.g. \"what did the old rule say before the 2026 amendment?\")",
+            value=False,
+            key="timec_allow_superseded",
+        )
+        timec_top_k = st.number_input(
+            "Governance excerpts to use", min_value=1, max_value=10, value=5, key="timec_top_k"
+        )
+
+    if st.button("Ask", type="primary") and timec_query:
+        with st.spinner("Checking the governance corpus..."):
+            try:
+                with _cursor() as cur:
+                    result = answer_question(
+                        cur, _get_gateway(), timec_query, top_k=int(timec_top_k),
+                        instrument_short_name=None if timec_instrument == "(any)" else timec_instrument,
+                        allow_superseded=timec_allow_superseded,
+                    )
+            except Exception as e:
+                _friendly_gateway_error(e)
+            else:
+                st.session_state["last_timec_result"] = result
+
+    timec_result = st.session_state.get("last_timec_result")
+    if timec_result is not None:
+        if not timec_result.retrieved_codes:
+            st.warning(
+                "No relevant governance content found for this question -- it may not be "
+                "covered by CORT, CCE, or the 2026 Amendment, or try rephrasing."
+            )
+        else:
+            if timec_result.grounded:
+                st.success(f"Grounded (passed on attempt {timec_result.attempts})")
+            else:
+                st.error(
+                    "I couldn't find a grounded answer to this in the governance corpus -- "
+                    "try rephrasing, or this may not be covered yet."
+                )
+            st.write(timec_result.answer_text)
+            st.caption(
+                f"Excerpts offered: {timec_result.retrieved_codes} · "
+                f"tokens in={timec_result.input_tokens} out={timec_result.output_tokens} · "
+                f"{timec_result.latency_seconds:.2f}s"
+            )
+            with st.expander("Citation check"):
+                for c in timec_result.grounding.citations:
+                    if not c.verified:
+                        st.write(f"❌ FABRICATED  `{c.code}`")
+                        continue
+                    flags = []
+                    if c.superseded:
+                        # c.replacement_code is resolved from
+                        # superseded_by_provision_id (the real FK), not
+                        # parsed out of supersession_note's free text -- see
+                        # governance_retriever.get_citation_code_by_id's
+                        # docstring for why that distinction matters (added
+                        # 2026-12-04 after a stress test found CORT-R20's own
+                        # note didn't name CORT26-R20 even though the FK did).
+                        detail = f"replaced by {c.replacement_code}" if c.replacement_code else (
+                            (c.node or {}).get("supersession_note") or ""
+                        )
+                        flags.append(f"⚠️ SUPERSEDED{f' ({detail})' if detail else ''}")
+                    if c.partial_amendment:
+                        flags.append("ℹ️ PARTIAL AMENDMENT — not the full current text")
+                    flag_str = ("  " + "  ".join(flags)) if flags else ""
+                    title = ""
+                    if c.kind == "provision" and c.node and c.node.get("margin_title"):
+                        title = f" — {c.node['margin_title']}"
+                    elif c.kind == "schedule" and c.node:
+                        title = f" — {c.node.get('schedule_ordinal', '')} Schedule"
+                    st.write(f"✅  `{c.code}`{title}{flag_str}")
+
+if selected == "TPAD Self-Assessment":
+    st.subheader("TPAD Self-Assessment")
+    st.caption(
+        "Rate yourself against the 5 TPAD Teaching Standards, get flagged on anything low or "
+        "slipping, and export an evidence portfolio to print or upload to the TPAD portal "
+        "yourself -- there's no live portal integration. Subtotal/aggregate/annual scores "
+        "aren't shown: the source TPAD tool never states the formula for turning a 1-5 rating "
+        "into a score against an indicator's weight (see migration 006's note)."
+    )
+
+    st.markdown("##### 1. Your appraisal period")
+    pcol1, pcol2, pcol3 = st.columns(3)
+    with pcol1:
+        tpad_name = st.text_input("Your name", key="tpad_name")
+        tpad_tsc_no = st.text_input("TSC No. (optional)", key="tpad_tsc_no")
+    with pcol2:
+        tpad_institution = st.text_input("Institution (optional)", key="tpad_institution")
+        tpad_designation = st.text_input("Designation (optional)", key="tpad_designation")
+    with pcol3:
+        tpad_period_start = st.date_input("Period start", value=date(date.today().year, 1, 1), key="tpad_period_start")
+        tpad_period_end = st.date_input("Period end", value=date(date.today().year, 12, 31), key="tpad_period_end")
+
+    if st.button("Start / resume this appraisal period") and tpad_name:
+        with _cursor() as cur:
+            teacher_id = get_or_create_teacher(cur, tpad_name)
+            period_id = get_or_create_appraisal_period(
+                cur, teacher_id, tsc_no=tpad_tsc_no or None, designation=tpad_designation or None,
+                institution=tpad_institution or None, period_start=tpad_period_start, period_end=tpad_period_end,
+            )
+        st.session_state["tpad_period_id"] = period_id
+        st.session_state["tpad_teacher_id"] = teacher_id
+        st.success(f"Appraisal period ready ({tpad_period_start} to {tpad_period_end}).")
+
+    tpad_period_id = st.session_state.get("tpad_period_id")
+    if tpad_period_id is None:
+        st.info("Enter your name and start an appraisal period above to continue.")
+    else:
+        tpad_term = st.radio("Term", ["T1", "T2", "T3"], horizontal=True, key="tpad_term")
+
+        with _cursor() as cur:
+            standards = get_standards_with_indicators(cur)
+            existing_ratings = get_ratings(cur, tpad_period_id, term=tpad_term)
+            gaps = flag_gaps(cur, tpad_period_id, tpad_term)
+            incomplete = find_incomplete_ratings(cur, tpad_period_id, tpad_term)
+            trends = detect_declining_trend(cur, tpad_period_id)
+
+        # Rating/editing stays in its own (wider) column; readiness flags and
+        # coaching output live in a persistent panel to the right instead of
+        # interleaved with the rating widgets, so a long coaching paragraph
+        # doesn't push the indicator you're editing further down the page.
+        edit_col, coach_col = st.columns([2, 1])
+
+        with edit_col:
+            st.markdown("##### 2. Rate yourself, by term")
+            for standard in standards:
+                with st.expander(f"{standard.standard_number}  {standard.title}  (Wt-{standard.indicator_weight:g} "
+                                  f"per indicator, Max {standard.max_score if standard.max_score is not None else '?'})"):
+                    for indicator in standard.indicators:
+                        current = existing_ratings.get((indicator.id, tpad_term), {}).get("appraisee_rating")
+                        label = f"({indicator.ordinal}) {indicator.description}"
+                        if indicator.duplicate_of_id is not None:
+                            label += "  ⚠️ duplicated wording in the TSC source document"
+                        options = ["(not yet rated)", 1, 2, 3, 4, 5]
+                        index = options.index(current) if current in options else 0
+                        st.selectbox(
+                            label, options, index=index, key=f"tpad_rating_{tpad_term}_{indicator.id}",
+                        )
+                        st.text_input(
+                            "Add evidence note (optional)", key=f"tpad_note_{tpad_term}_{indicator.id}",
+                            placeholder="e.g. link or description of a lesson plan, observation record, etc.",
+                        )
+
+            if st.button("Save self-assessment", type="primary"):
+                with _cursor() as cur:
+                    for standard in standards:
+                        for indicator in standard.indicators:
+                            rating = st.session_state.get(f"tpad_rating_{tpad_term}_{indicator.id}")
+                            if rating in (1, 2, 3, 4, 5):
+                                upsert_rating(cur, tpad_period_id, indicator.id, tpad_term, appraisee_rating=rating)
+                            note = st.session_state.get(f"tpad_note_{tpad_term}_{indicator.id}", "").strip()
+                            if note:
+                                add_evidence_note(cur, tpad_period_id, indicator.id, tpad_term, note)
+                st.success("Self-assessment saved -- refresh the readiness panel on the right by re-selecting the term above.")
+
+        with coach_col:
+            st.markdown("##### 3. Readiness & coaching")
+            # Fixed-height, bordered, independently-scrolling container: this panel
+            # can hold several long coaching paragraphs without pushing page length
+            # around, and scrolling it never moves the rating form in edit_col (and
+            # vice versa) -- each has its own scroll position.
+            with st.container(height=650, border=True):
+                if incomplete:
+                    st.info(f"{len(incomplete)} not yet rated for {tpad_term}.")
+
+                low_gaps = [g for g in gaps if g.severity == "low"]
+                watch_gaps = [g for g in gaps if g.severity == "watch"]
+                if not gaps:
+                    st.success(f"No flagged gaps for {tpad_term} so far.")
+                else:
+                    if low_gaps:
+                        st.error(f"{len(low_gaps)} rated low (≤ 2/5):")
+                        for g in low_gaps:
+                            with st.container(border=True):
+                                st.write(f"**{g.standard_title} ({g.ordinal})** — {g.appraisee_rating}/5")
+                                if g.note:
+                                    st.caption(g.note)
+                                coaching_key = f"tpad_coaching_{tpad_term}_{g.indicator_id}"
+                                if st.button("Get coaching ideas", key=f"tpad_coach_btn_{tpad_term}_{g.indicator_id}"):
+                                    with _cursor() as cur:
+                                        notes_rows = [
+                                            n for n in [st.session_state.get(f"tpad_note_{tpad_term}_{g.indicator_id}", "")]
+                                            if n
+                                        ]
+                                    with st.spinner("Generating coaching suggestions..."):
+                                        try:
+                                            result = generate_micro_coaching(
+                                                _get_gateway(), g, evidence_notes=notes_rows or None
+                                            )
+                                        except Exception as e:
+                                            _friendly_gateway_error(e)
+                                        else:
+                                            st.session_state[coaching_key] = result.suggestion_text
+                                if coaching_key in st.session_state:
+                                    st.info(st.session_state[coaching_key])
+                    if watch_gaps:
+                        st.warning(f"{len(watch_gaps)} to keep an eye on (3/5):")
+                        for g in watch_gaps:
+                            st.write(f"- {g.standard_title} ({g.ordinal}) — {g.appraisee_rating}/5")
+
+                if trends:
+                    st.warning("Declining trend across terms:")
+                    for t in trends:
+                        st.write(f"- {t.standard_title} ({t.ordinal}): {t.ratings_by_term} (dropped {t.drop})")
+
+                st.markdown("---")
+                st.caption(
+                    "Holton/CIPP Product signal: a snapshot of this teacher's current TPAD standing, "
+                    "recorded so it can be compared against earlier snapshots later to see whether "
+                    "support is correlating with improvement."
+                )
+                if st.button("Record progress snapshot", key="tpad_record_product"):
+                    tpad_teacher_id = st.session_state.get("tpad_teacher_id")
+                    if tpad_teacher_id is None:
+                        st.warning("Start/resume an appraisal period above first.")
+                    else:
+                        try:
+                            with _cursor() as cur:
+                                snapshot_id = record_product_signal(cur, tpad_teacher_id)
+                        except Exception as exc:
+                            st.warning(f"Snapshot wasn't recorded ({type(exc).__name__}).")
+                        else:
+                            if snapshot_id is None:
+                                st.info("Nothing to snapshot yet -- rate at least one indicator first.")
+                            else:
+                                st.success("Progress snapshot recorded.")
+
+        st.markdown("##### 4. Annual Learners Progress (optional)")
+        lcol1, lcol2, lcol3, lcol4, lcol5 = st.columns(5)
+        with lcol1:
+            lp_subject = st.text_input("Subject", key="tpad_lp_subject")
+        with lcol2:
+            lp_class = st.text_input("Class/Form", key="tpad_lp_class")
+        with lcol3:
+            lp_prev = st.number_input("Previous year mean", value=0.0, key="tpad_lp_prev")
+        with lcol4:
+            lp_target = st.number_input("Target mean", value=0.0, key="tpad_lp_target")
+        with lcol5:
+            lp_current = st.number_input("Current term mean", value=0.0, key="tpad_lp_current")
+        if st.button("Add learner progress row") and lp_subject and lp_class:
+            with _cursor() as cur:
+                upsert_learner_progress(
+                    cur, tpad_period_id, tpad_term, lp_subject, lp_class,
+                    previous_year_mean=lp_prev, target_mean_score=lp_target, current_term_mean=lp_current,
+                    deviation=lp_current - lp_target,
+                )
+            st.success(f"Added {lp_subject} / {lp_class} for {tpad_term}.")
+
+        st.markdown("##### 5. Export evidence portfolio")
+        ecol1, ecol2 = st.columns(2)
+        with ecol1:
+            if st.button("Prepare PDF"):
+                with _cursor() as cur, tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+                    export_portfolio_pdf(cur, tpad_period_id, tmp.name)
+                    st.session_state["tpad_pdf_bytes"] = Path(tmp.name).read_bytes()
+            if st.session_state.get("tpad_pdf_bytes"):
+                st.download_button(
+                    "Download PDF", data=st.session_state["tpad_pdf_bytes"],
+                    file_name="tpad_evidence_portfolio.pdf", mime="application/pdf",
+                )
+        with ecol2:
+            if st.button("Prepare Word document"):
+                with _cursor() as cur, tempfile.NamedTemporaryFile(suffix=".docx", delete=False) as tmp:
+                    export_portfolio_docx(cur, tpad_period_id, tmp.name)
+                    st.session_state["tpad_docx_bytes"] = Path(tmp.name).read_bytes()
+            if st.session_state.get("tpad_docx_bytes"):
+                st.download_button(
+                    "Download Word document", data=st.session_state["tpad_docx_bytes"],
+                    file_name="tpad_evidence_portfolio.docx",
+                    mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+
+if selected == "Classroom Simulator":
+    st.subheader("Classroom Simulator")
+    st.caption(
+        "Practice a roleplay scenario, then get reflective (Socratic) feedback -- never a score. "
+        "This is informal practice coaching, not an official TSC/TTC/DTE assessment. The starter "
+        "scenarios below are illustrative prompts written for this app, not a sourced official scenario bank."
+    )
+
+    scol1, scol2 = st.columns(2)
+    with scol1:
+        sim_name = st.text_input("Your name", key="sim_name")
+    with scol2:
+        sim_role = st.selectbox("Your role", ["ttc_trainee", "jss_intern"], key="sim_role")
+
+    if st.button("Set up / switch trainee", key="sim_set_trainee") and sim_name:
+        with _cursor() as cur:
+            st.session_state["sim_trainee_id"] = get_or_create_teacher(cur, sim_name, role=sim_role)
+        st.session_state.pop("sim_session", None)
+
+    sim_trainee_id = st.session_state.get("sim_trainee_id")
+    if sim_trainee_id is None:
+        st.info("Enter your name and role above to start a scenario.")
+    else:
+        sim_session = st.session_state.get("sim_session")
+
+        if sim_session is None:
+            with _cursor() as cur:
+                scenarios = list_scenarios(cur)
+            by_category: dict[str, list[dict]] = {}
+            for s in scenarios:
+                by_category.setdefault(s["category"], []).append(s)
+
+            st.markdown("##### Pick a scenario")
+            options = ["(write my own scenario)"]
+            option_to_scenario = {}
+            for category, items in by_category.items():
+                for s in items:
+                    label = f"[{category}] {s['title']}"
+                    options.append(label)
+                    option_to_scenario[label] = s
+            chosen = st.selectbox("Scenario", options, key="sim_scenario_choice")
+
+            sim_scenario_id = None
+            sim_custom_title = None
+            sim_custom_text = None
+            start_clicked = False
+            if chosen == "(write my own scenario)":
+                # Title and description are two separate fields: the title is just a short
+                # label for the session header and logbook entries (like the seeded
+                # scenarios' own title), while the description is the actual situation text
+                # sent to the roleplay character as its scenario setup. Both live inside one
+                # st.form with the submit button, so they're sent to the server together in
+                # a single request rather than as separate widget events that can race on
+                # click.
+                with st.form("sim_start_custom_form", clear_on_submit=False):
+                    sim_custom_title = st.text_input(
+                        "Scenario title (a short label, e.g. \"Learner caught copying homework\")",
+                        key="sim_custom_title",
+                    )
+                    sim_custom_text = st.text_area(
+                        "Describe the situation (who's involved, what's happening)",
+                        key="sim_custom_scenario",
+                    )
+                    start_clicked = st.form_submit_button("Start scenario", type="primary")
+            else:
+                scenario = option_to_scenario[chosen]
+                sim_scenario_id = scenario["id"]
+                st.info(scenario["scenario_setup"])
+                if scenario["is_illustrative"]:
+                    st.caption("Illustrative starter scenario, not an official document.")
+                start_clicked = st.button("Start scenario", type="primary", key="sim_start")
+
+            if start_clicked:
+                if sim_scenario_id is None and not sim_custom_text:
+                    st.warning("Pick a scenario or describe your own first.")
+                else:
+                    try:
+                        with _cursor() as cur:
+                            gw = _get_gateway()
+                            result = start_session(
+                                cur, gw, sim_trainee_id,
+                                scenario_id=sim_scenario_id,
+                                custom_scenario_text=sim_custom_text or None,
+                            )
+                    except Exception as e:
+                        _friendly_gateway_error(e)
+                    else:
+                        st.session_state["sim_session"] = result
+                        st.session_state["sim_scenario_label"] = (
+                            chosen if chosen != "(write my own scenario)"
+                            else (sim_custom_title or (sim_custom_text or "")[:60])
+                        )
+                        st.rerun()
+        else:
+            st.markdown(f"##### Scenario: {st.session_state.get('sim_scenario_label', '')}")
+            for turn in sim_session.transcript:
+                speaker = "assistant" if turn.role == "character" else "user"
+                with st.chat_message(speaker):
+                    st.write(turn.text)
+
+            if not sim_session.ended:
+                # Keyed on the turn count rather than a fixed key: each new turn gets a fresh,
+                # empty widget on the rerun below, so the box clears without writing to a
+                # widget's session_state key after it's already been instantiated (Streamlit
+                # forbids that -- see StreamlitWidgetAlreadyInstantiatedError).
+                sim_reply_key = f"sim_reply_text_{len(sim_session.transcript)}"
+                sim_reply = st.text_input("Your response, in role as the teacher", key=sim_reply_key)
+                rcol1, rcol2 = st.columns(2)
+                with rcol1:
+                    if st.button("Send", key="sim_send") and sim_reply:
+                        try:
+                            with _cursor() as cur:
+                                gw = _get_gateway()
+                                result = continue_session(cur, gw, sim_session.session_id, sim_reply)
+                        except Exception as e:
+                            _friendly_gateway_error(e)
+                        else:
+                            st.session_state["sim_session"] = result
+                            st.rerun()
+                with rcol2:
+                    if st.button("End scenario & get feedback", key="sim_end"):
+                        try:
+                            with _cursor() as cur:
+                                gw = _get_gateway()
+                                result = end_session(cur, gw, sim_session.session_id)
+                        except Exception as e:
+                            _friendly_gateway_error(e)
+                        else:
+                            st.session_state["sim_session"] = result
+                            st.rerun()
+            else:
+                st.markdown("##### Reflective feedback")
+                st.caption("Informal practice coaching -- not an official TSC/TTC/DTE assessment or score.")
+                st.info(sim_session.feedback_text)
+
+                with st.expander("Mentor remarks (what will be shown if you save this to the logbook)"):
+                    st.caption(
+                        "Informal practice-review notes, not a score or an official TSC/TTC/DTE assessment. "
+                        "Where it genuinely applies, a remark is backed by a real, verified citation from the "
+                        "Code of Regulations/Conduct corpus -- most scenarios won't have one, which is expected, "
+                        "not a gap."
+                    )
+                    if sim_session.mentor_remarks:
+                        st.write(sim_session.mentor_remarks)
+                        if sim_session.mentor_remarks_citations:
+                            st.caption("Verified citations -- expand to read the clause word-for-word:")
+                            _render_citation_clauses(sim_session.mentor_remarks_citations)
+                        else:
+                            st.caption("No governance citations applied to this scenario.")
+                        if sim_session.mentor_remarks_grounded is False:
+                            st.warning(
+                                "A citation here could not be verified even after a retry -- treat this as "
+                                "unverified and double-check before relying on it."
+                            )
+                    else:
+                        st.caption("Not generated.")
+
+                lcol1, lcol2 = st.columns(2)
+                with lcol1:
+                    if st.button("Save transcript to practicum logbook", key="sim_save_logbook"):
+                        with _cursor() as cur:
+                            _record_input_signal_if_first_entry(cur, sim_trainee_id)
+                            entry_id = create_logbook_entry(
+                                cur, trainee_id=sim_trainee_id, entry_type="simulation_transcript",
+                                title=f"Simulation: {st.session_state.get('sim_scenario_label', '')}",
+                                simulation_session_id=sim_session.session_id,
+                            )
+                        st.success(f"Saved to your practicum logbook (entry {entry_id}).")
+                with lcol2:
+                    if st.button("Start a new scenario", key="sim_restart"):
+                        st.session_state.pop("sim_session", None)
+                        st.rerun()
+
+if selected == "Practicum Logbook":
+    st.subheader("Practicum Logbook")
+    st.caption(
+        "Async remote review: trainees submit notes, lesson-plan reviews, and simulation transcripts; "
+        "mentors/lecturers comment and set a review status. There's no fixed rubric behind this -- status "
+        "is just a simple review-state marker a mentor sets after reading an entry."
+    )
+
+    logbook_view = st.radio("I am a...", ["Trainee", "Mentor", "Admin"], horizontal=True, key="logbook_view")
+
+    if logbook_view == "Trainee":
+        lcol1, lcol2 = st.columns(2)
+        with lcol1:
+            lb_name = st.text_input("Your name", key="lb_trainee_name")
+        with lcol2:
+            lb_role = st.selectbox("Your role", ["ttc_trainee", "jss_intern"], key="lb_trainee_role")
+        if st.button("View my logbook", key="lb_trainee_go") and lb_name:
+            with _cursor() as cur:
+                st.session_state["lb_trainee_id"] = get_or_create_teacher(cur, lb_name, role=lb_role)
+
+        lb_trainee_id = st.session_state.get("lb_trainee_id")
+        if lb_trainee_id is None:
+            st.info("Enter your name and role above to view your logbook.")
+        else:
+            with st.expander("Add a general note"):
+                note_title = st.text_input("Title", key="lb_note_title")
+                note_text = st.text_area("Note", key="lb_note_text")
+                if st.button("Add note", key="lb_note_add") and note_title and note_text:
+                    with _cursor() as cur:
+                        _record_input_signal_if_first_entry(cur, lb_trainee_id)
+                        entry_id = create_logbook_entry(
+                            cur, trainee_id=lb_trainee_id, entry_type="general_note", title=note_title,
+                        )
+                        # No body column on practicum_logbook_entries for a general note -- its text is
+                        # stored as the entry's first comment instead (see practicum_store.py docstring).
+                        add_comment(cur, entry_id, lb_trainee_id, note_text)
+                    st.success("Note added.")
+                    st.rerun()
+
+            with st.expander("Report a blocker (class size, missing resources, workload, etc.)"):
+                st.caption(
+                    "Holton/CIPP Process signal: anything getting in the way of applying what you've "
+                    "learned. This is separate from a logbook entry -- it isn't reviewed by a mentor, "
+                    "it's just recorded so patterns across trainees can be seen later."
+                )
+                blocker_categories = st.multiselect(
+                    "Category (optional)",
+                    ["Class size", "Missing resources", "Workload", "Scheduling/time", "Other"],
+                    key="lb_blocker_categories",
+                )
+                blocker_text = st.text_area("What's getting in the way?", key="lb_blocker_text")
+                if st.button("Report blocker", key="lb_blocker_submit") and blocker_text:
+                    try:
+                        with _cursor() as cur:
+                            record_process_signal(cur, lb_trainee_id, blocker_text, blocker_categories)
+                    except Exception as exc:
+                        st.warning(f"Blocker wasn't recorded ({type(exc).__name__}).")
+                    else:
+                        st.success("Recorded -- thank you.")
+                        st.rerun()
+
+            def _render_trainee_entry(entry: dict) -> None:
+                with st.expander(f"[{entry['entry_type']}] {entry['title']} -- {entry['status']}"):
+                    st.caption(f"Submitted {_format_timestamp(entry['submitted_at'])}")
+                    if entry["entry_type"] == "simulation_transcript" and entry["simulation_session_id"]:
+                        with _cursor() as cur:
+                            session_detail = get_session(cur, entry["simulation_session_id"])
+                        with st.expander("View transcript"):
+                            _render_simulation_transcript(session_detail)
+                    with _cursor() as cur:
+                        comments = get_comments(cur, entry["id"])
+                    for c in comments:
+                        st.markdown(f"**{c['author_name']} ({c['author_role']}):** {c['comment_text']}")
+                    reply = st.text_input("Add a comment", key=f"lb_trainee_reply_{entry['id']}")
+                    if st.button("Post", key=f"lb_trainee_post_{entry['id']}") and reply:
+                        with _cursor() as cur:
+                            add_comment(cur, entry["id"], lb_trainee_id, reply)
+                        st.rerun()
+
+            with _cursor() as cur:
+                all_entries = get_entries_for_trainee(cur, lb_trainee_id, limit=200)
+            # Split by whether a mentor has committed a decision yet -- nothing is ever
+            # hidden from the trainee's own record, this is purely for clarity (a long
+            # logbook otherwise buries what's still waiting on a reply under what's long
+            # since been settled).
+            pending_entries = [e for e in all_entries if e["status"] == "submitted"]
+            reviewed_entries = [e for e in all_entries if e["status"] != "submitted"]
+
+            st.markdown("##### Pending review")
+            if not pending_entries:
+                st.caption("Nothing pending.")
+            for entry in pending_entries:
+                _render_trainee_entry(entry)
+
+            st.markdown("##### Reviewed")
+            if not reviewed_entries:
+                st.caption("Nothing reviewed yet.")
+            for entry in reviewed_entries:
+                _render_trainee_entry(entry)
+
+    elif logbook_view == "Mentor":
+        mcol1 = st.columns(1)[0]
+        with mcol1:
+            mentor_name = st.text_input("Your name", key="lb_mentor_name")
+        if st.button("View my queue", key="lb_mentor_go") and mentor_name:
+            with _cursor() as cur:
+                st.session_state["lb_mentor_id"] = get_or_create_teacher(cur, mentor_name, role="mentor")
+
+        lb_mentor_id = st.session_state.get("lb_mentor_id")
+        if lb_mentor_id is None:
+            st.info("Enter your name above to view the review queue.")
+        else:
+            with _cursor() as cur:
+                unassigned = get_unassigned_entries(cur, status="submitted")
+            st.markdown(f"##### Unassigned submissions ({len(unassigned)})")
+            if not unassigned:
+                st.caption("No unassigned submissions.")
+            for entry in unassigned:
+                with st.container(border=True):
+                    title_line = f"**[{entry['entry_type']}] {entry['title']}**"
+                    if _is_overdue(entry["submitted_at"]):
+                        title_line += "&nbsp;&nbsp;:red[**OVERDUE**]"
+                    st.markdown(title_line)
+                    st.caption(
+                        f"Submitted by {entry['trainee_name']} ({entry['trainee_role']}) on "
+                        f"{_format_timestamp(entry['submitted_at'])}"
+                    )
+                    if st.button("Assign to me", key=f"lb_assign_{entry['id']}"):
+                        with _cursor() as cur:
+                            assign_mentor(cur, entry["id"], lb_mentor_id)
+                        st.rerun()
+
+            st.markdown("##### Your assigned entries (awaiting your review)")
+            with _cursor() as cur:
+                all_assigned = get_entries_for_mentor(cur, mentor_id=lb_mentor_id, limit=200)
+            # Only still-pending entries stay in the active queue -- once a decision is
+            # committed (reviewed/needs_revision), it moves to "Recent activity" below
+            # instead of sitting in this list indefinitely.
+            assigned = [e for e in all_assigned if e["status"] == "submitted"]
+            committed = sorted(
+                (e for e in all_assigned if e["status"] != "submitted"),
+                key=lambda e: e["reviewed_at"] or e["submitted_at"], reverse=True,
+            )
+            if not assigned:
+                st.caption("Nothing assigned to you yet.")
+            for entry in assigned:
+                with st.expander(
+                    f"[{entry['entry_type']}] {entry['title']} -- {entry['trainee_name']} "
+                    f"({entry['trainee_role']}) -- {entry['status']} -- "
+                    f"submitted {_format_timestamp(entry['submitted_at'])}"
+                ):
+                    if entry["entry_type"] == "simulation_transcript" and entry["simulation_session_id"]:
+                        with _cursor() as cur:
+                            session_detail = get_session(cur, entry["simulation_session_id"])
+                        with st.expander("View transcript"):
+                            _render_simulation_transcript(session_detail)
+                    with _cursor() as cur:
+                        comments = get_comments(cur, entry["id"])
+                    for c in comments:
+                        st.markdown(f"**{c['author_name']} ({c['author_role']}):** {c['comment_text']}")
+                    mentor_reply = st.text_input("Add a comment", key=f"lb_mentor_reply_{entry['id']}")
+                    if st.button("Post", key=f"lb_mentor_post_{entry['id']}") and mentor_reply:
+                        with _cursor() as cur:
+                            add_comment(cur, entry["id"], lb_mentor_id, mentor_reply)
+                        st.rerun()
+                    scol1, scol2 = st.columns(2)
+                    with scol1:
+                        if st.button("Mark reviewed", key=f"lb_reviewed_{entry['id']}"):
+                            with _cursor() as cur:
+                                set_entry_status(cur, entry["id"], "reviewed")
+                                # Holton/CIPP Context signal: this mentor review IS the
+                                # supervisor check-in this dimension tracks (see
+                                # app/evaluation/telemetry.py's docstring). Wrapped
+                                # separately so a telemetry hiccup never blocks or
+                                # undoes the review itself -- the review already
+                                # committed above by the time this runs.
+                                try:
+                                    record_context_signal(cur, entry["id"], "reviewed")
+                                except Exception as exc:
+                                    st.warning(
+                                        f"Review saved, but the evaluation signal wasn't recorded "
+                                        f"({type(exc).__name__}). Not a problem for the review itself."
+                                    )
+                            st.rerun()
+                    with scol2:
+                        if st.button("Needs revision", key=f"lb_revision_{entry['id']}"):
+                            with _cursor() as cur:
+                                set_entry_status(cur, entry["id"], "needs_revision")
+                                try:
+                                    record_context_signal(cur, entry["id"], "needs_revision")
+                                except Exception as exc:
+                                    st.warning(
+                                        f"Review saved, but the evaluation signal wasn't recorded "
+                                        f"({type(exc).__name__}). Not a problem for the review itself."
+                                    )
+                            st.rerun()
+
+            st.markdown("##### Recent activity (your last 10 committed reviews)")
+            st.caption(
+                "Read-only history -- once you've marked an entry reviewed or needs-revision, it moves "
+                "here instead of staying in the active queue above. Nothing is deleted; the full record "
+                "stays available under Admin."
+            )
+            if not committed:
+                st.caption("Nothing reviewed yet.")
+            for entry in committed[:10]:
+                st.write(
+                    f"- [{entry['entry_type']}] {entry['title']} -- {entry['trainee_name']} "
+                    f"({entry['trainee_role']}) -- **{entry['status']}** -- "
+                    f"{_format_timestamp(entry['reviewed_at'] or entry['submitted_at'])}"
+                )
+
+    elif logbook_view == "Admin":
+        admin_name = st.text_input("Your name", key="lb_admin_name")
+        if st.button("View full audit log", key="lb_admin_go") and admin_name:
+            with _cursor() as cur:
+                st.session_state["lb_admin_id"] = get_or_create_teacher(cur, admin_name, role="admin")
+
+        if st.session_state.get("lb_admin_id") is None:
+            st.info("Enter your name above to view the full practicum log.")
+        else:
+            st.caption(
+                "Full, unfiltered view across every trainee and mentor -- for programme oversight, not "
+                "day-to-day review. Mentors see their own last 10 committed reviews above instead; this "
+                "is the complete record behind that."
+            )
+            with _cursor() as cur:
+                everything = get_entries_for_mentor(cur, mentor_id=None, limit=200)
+            admin_pending = [e for e in everything if e["status"] == "submitted"]
+            admin_committed = sorted(
+                (e for e in everything if e["status"] != "submitted"),
+                key=lambda e: e["reviewed_at"] or e["submitted_at"], reverse=True,
+            )
+
+            st.markdown(f"##### All pending ({len(admin_pending)})")
+            if not admin_pending:
+                st.caption("Nothing pending across the programme.")
+            for entry in admin_pending:
+                st.write(
+                    f"- [{entry['entry_type']}] {entry['title']} -- {entry['trainee_name']} "
+                    f"({entry['trainee_role']}) -- submitted {_format_timestamp(entry['submitted_at'])}"
+                )
+
+            st.markdown(f"##### All committed ({len(admin_committed)})")
+            if not admin_committed:
+                st.caption("Nothing committed across the programme yet.")
+            for entry in admin_committed:
+                st.write(
+                    f"- [{entry['entry_type']}] {entry['title']} -- {entry['trainee_name']} "
+                    f"({entry['trainee_role']}) -- **{entry['status']}** -- "
+                    f"{_format_timestamp(entry['reviewed_at'] or entry['submitted_at'])}"
+                )
