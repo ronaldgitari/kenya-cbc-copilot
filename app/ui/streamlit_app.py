@@ -57,6 +57,7 @@ that status, just a review-workflow state.
 Run with:  streamlit run app/ui/streamlit_app.py
 """
 import base64
+import json
 import sys
 import tempfile
 from datetime import date, datetime, timezone
@@ -93,6 +94,16 @@ from app.export.tpad_portfolio_export import export_portfolio_docx, export_portf
 from app.gateway.model_gateway import ModelGateway
 from app.grounding.grounding_gate import check_grounding, format_report
 from app.i18n.strings import SW_STRINGS
+from app.ingestion.intake_agent import (
+    classify_document,
+    create_intake_record,
+    list_intake,
+    mark_ingested,
+    run_known_ingestion,
+    save_upload,
+    set_status,
+    update_metadata,
+)
 from app.retrieval.curriculum_retriever import (
     get_node_by_code,
     search_nodes_by_title,
@@ -430,6 +441,7 @@ _SECONDARY_NAV_ITEMS = [
     ("nav.unassigned_submissions", "Unassigned Submissions", "Unassigned Submissions"),
     ("nav.reported_blockers", "Reported Blockers", "Reported Blockers"),
     ("nav.blocker_insights", "Blocker Insights", "Blocker Insights"),
+    ("nav.document_intake", "Document Intake", "Document Intake"),
 ]
 
 _HOME = "Home"
@@ -1658,3 +1670,134 @@ if selected == "Practicum Logbook":
                     f"({entry['trainee_role']}) -- **{entry['status']}** -- "
                     f"{_format_timestamp(entry['reviewed_at'] or entry['submitted_at'])}"
                 )
+
+if selected == "Document Intake":
+    st.subheader(_t("intake.subheader", "Document Intake"))
+    st.caption(_t("intake.caption",
+        "Upload a new knowledge source. An agent checks whether it has a real text layer and, if "
+        "so, proposes which ingestion pipeline it matches -- nothing is written to the database "
+        "until you confirm (or correct) that proposal. A scanned document, or one the agent can't "
+        "place, lands in 'Needs review' instead of being guessed at."
+    ))
+
+    with st.form("intake_upload_form", clear_on_submit=True):
+        uploaded = st.file_uploader(_t("intake.upload_label", "PDF to ingest"), type=["pdf"])
+        description = st.text_area(
+            _t("intake.description_label", "What is this document?"),
+            placeholder=_t("intake.description_placeholder",
+                           'e.g. "CUE Universities General Regulations, 2026 draft"'),
+        )
+        submitted = st.form_submit_button(_t("intake.submit", "Upload and classify"))
+
+    if submitted:
+        if not uploaded:
+            st.warning(_t("intake.no_file", "Choose a PDF first."))
+        elif not description.strip():
+            st.warning(_t("intake.no_description", "Add a short description first."))
+        else:
+            with st.spinner(_t("intake.classifying", "Reading the document and checking what it is...")):
+                try:
+                    stored_path = save_upload(uploaded.getvalue(), uploaded.name)
+                    classification = classify_document(_get_gateway(), stored_path, description.strip())
+                    with _cursor() as cur:
+                        create_intake_record(
+                            cur, original_filename=uploaded.name, stored_path=stored_path,
+                            description=description.strip(), classification=classification,
+                        )
+                except Exception as exc:
+                    _friendly_gateway_error(exc)
+                else:
+                    st.success(_t("intake.uploaded", "Uploaded and classified -- see below."))
+                    st.rerun()
+
+    st.divider()
+
+    with _cursor() as cur:
+        ready = list_intake(cur, statuses=["ready"])
+        needs_review = list_intake(cur, statuses=["pending_review"])
+        manual = list_intake(cur, statuses=["approved_manual"])
+        history = list_intake(cur, statuses=["ingested", "rejected"])
+
+    _INTAKE_FLAG_LABELS = {
+        "ocr_needed": _t("intake.flag_ocr", "Scanned document -- no readable text layer"),
+        "unrecognized": _t("intake.flag_unrecognized", "Doesn't match a known document type"),
+        "low_confidence": _t("intake.flag_low_confidence", "Matched a type, but not confidently"),
+        "new_legal_instrument": _t("intake.flag_new_instrument",
+                                    "New legal/regulatory instrument -- needs a dedicated parser "
+                                    "built by hand before it can be ingested"),
+    }
+
+    st.markdown(f"##### {_t('intake.ready_header', 'Ready to ingest ({count})').format(count=len(ready))}")
+    if not ready:
+        st.caption(_t("intake.ready_none", "Nothing waiting for confirmation."))
+    for rec in ready:
+        with st.container(border=True):
+            st.markdown(f"**{rec['original_filename']}** &mdash; *{rec['detected_family']}*")
+            st.caption(rec["description"])
+            if rec["agent_reasoning"]:
+                st.caption(f"Agent: {rec['agent_reasoning']}")
+            meta = rec["detected_metadata"] or {}
+            if isinstance(meta, str):
+                meta = json.loads(meta)
+            col1, col2 = st.columns(2)
+            learning_area = col1.text_input(
+                _t("intake.learning_area", "Learning area / subject"),
+                value=meta.get("learning_area", ""), key=f"intake_la_{rec['id']}",
+            )
+            grade = col2.text_input(
+                _t("intake.grade", "Grade"),
+                value=str(meta.get("grade", "")), key=f"intake_grade_{rec['id']}",
+            )
+            if st.button(_t("intake.confirm_ingest", "Confirm & ingest"), key=f"intake_go_{rec['id']}"):
+                new_meta = {"learning_area": learning_area, "grade": grade}
+                with _cursor() as cur:
+                    update_metadata(cur, rec["id"], new_meta)
+                rec["detected_metadata"] = new_meta
+                with st.spinner(_t("intake.ingesting",
+                                    "Running the ingestion script... this can take a few minutes.")):
+                    result = run_known_ingestion(rec)
+                if result["ok"]:
+                    with _cursor() as cur:
+                        mark_ingested(cur, rec["id"], {"stdout": result["stdout"][-4000:]})
+                    st.success(_t("intake.ingest_success", "Ingested."))
+                    st.code(result["stdout"] or "(no output)")
+                else:
+                    st.error(_t("intake.ingest_failed", "The ingestion script failed -- see output below."))
+                    st.code(result["stdout"] + "\n" + result["stderr"])
+                st.rerun()
+
+    st.markdown(f"##### {_t('intake.review_header', 'Needs review ({count})').format(count=len(needs_review))}")
+    if not needs_review:
+        st.caption(_t("intake.review_none", "Nothing flagged."))
+    for rec in needs_review:
+        with st.container(border=True):
+            st.markdown(f"**{rec['original_filename']}**")
+            st.caption(rec["description"])
+            st.warning(_INTAKE_FLAG_LABELS.get(rec["flag_reason"], rec["flag_reason"] or ""))
+            if rec["agent_reasoning"]:
+                st.caption(f"Agent: {rec['agent_reasoning']}")
+            c1, c2 = st.columns(2)
+            if c1.button(_t("intake.approve_manual", "Approve (needs manual build)"),
+                          key=f"intake_approve_{rec['id']}"):
+                with _cursor() as cur:
+                    set_status(cur, rec["id"], "approved_manual")
+                st.rerun()
+            if c2.button(_t("intake.reject", "Reject"), key=f"intake_reject_{rec['id']}"):
+                with _cursor() as cur:
+                    set_status(cur, rec["id"], "rejected")
+                st.rerun()
+
+    if manual:
+        st.markdown(
+            f"##### {_t('intake.manual_header', 'Approved, awaiting manual build ({count})').format(count=len(manual))}"
+        )
+        for rec in manual:
+            with st.container(border=True):
+                st.markdown(f"**{rec['original_filename']}**")
+                st.caption(rec["description"])
+                st.caption(_INTAKE_FLAG_LABELS.get(rec["flag_reason"], rec["flag_reason"] or ""))
+
+    if history:
+        with st.expander(_t("intake.history_header", "History")):
+            for rec in history:
+                st.write(f"- [{rec['status']}] {rec['original_filename']} &mdash; {rec['description']}")

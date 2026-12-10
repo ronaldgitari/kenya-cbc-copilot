@@ -4,3 +4,4 @@ __pycache__/
 .venv/
 bench_report.json
 *.log
+uploads_pending/
