@@ -283,7 +283,13 @@ def stream_known_ingestion(record: dict, result: dict):
         return
 
     proc = subprocess.Popen(
-        ["python3", "-m", module, *args],
+        # "-u": forces the CHILD process's stdout to be unbuffered. Without it, Python
+        # fully block-buffers stdout whenever it isn't a real terminal (exactly the case
+        # here, piped from Streamlit) -- so every print() in load_to_db.py/load_sba_to_db.py
+        # would sit in the child's own buffer and arrive in one lump right as it exits,
+        # instead of trickling in as it actually runs. bufsize=1 below only affects how
+        # WE read the pipe; it does nothing about how the child writes to it.
+        ["python3", "-u", "-m", module, *args],
         cwd=str(REPO_ROOT),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,  # merge so the live window shows one in-order stream
