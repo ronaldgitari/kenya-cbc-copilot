@@ -237,10 +237,12 @@ def _upsert_schedule(cur, *, instrument_id: str, code_prefix: str, row: Schedule
     return cur.fetchone()[0]
 
 
-def load_governance_corpus(
+def load_parsed_governance_corpus(
     cur,
     *,
-    transcript_path: str | Path,
+    provisions: list,
+    schedules: list,
+    source_document: str,
     short_name: str,
     full_title: str,
     citation: str,
@@ -250,18 +252,20 @@ def load_governance_corpus(
     amends_instrument_id: str | None = None,
     notes: str | None = None,
 ) -> dict:
-    """Parses `transcript_path` and loads every row into the DB. Returns a
-    small summary dict (counts + the instrument_id) for the CLI to print --
-    deliberately not just "done", since a silent partial load here is the
-    same failure mode this project has avoided at every other stage."""
-    source_document = Path(transcript_path).name
+    """The actual DB-writing loop, taking ALREADY-PARSED rows rather than a
+    transcript path -- pulled out of load_governance_corpus() (2026-12-10)
+    so a different parser (e.g. one reading a clean-text PDF directly,
+    rather than a hand-transcribed Markdown file) can reuse this same
+    idempotent loading logic instead of duplicating it. See
+    load_governance_corpus() below for the Markdown-transcript case; a PDF-
+    based parser calls this function directly with its own ProvisionRow/
+    ScheduleRow lists (same dataclasses governance_transcript_parser.py
+    defines -- import them rather than redefining)."""
     instrument_id = _get_or_create_instrument(
         cur, short_name=short_name, full_title=full_title, citation=citation,
         instrument_kind=instrument_kind, source_document=source_document,
         gazette_date=gazette_date, amends_instrument_id=amends_instrument_id, notes=notes,
     )
-
-    provisions, schedules = parse_transcript(transcript_path, source_document=source_document)
 
     part_ids: dict[str, str] = {}
     reg_count = 0
@@ -303,6 +307,35 @@ def load_governance_corpus(
         "superseded_regulations": superseded_count,
         "schedules_loaded": sched_count,
     }
+
+
+def load_governance_corpus(
+    cur,
+    *,
+    transcript_path: str | Path,
+    short_name: str,
+    full_title: str,
+    citation: str,
+    instrument_kind: str,
+    code_prefix: str,
+    gazette_date: date | None = None,
+    amends_instrument_id: str | None = None,
+    notes: str | None = None,
+) -> dict:
+    """Parses `transcript_path` (a hand-transcribed Markdown file -- see
+    governance_transcript_parser.py's docstring for why) and loads every
+    row into the DB via load_parsed_governance_corpus() above. Returns a
+    small summary dict (counts + the instrument_id) for the CLI to print --
+    deliberately not just "done", since a silent partial load here is the
+    same failure mode this project has avoided at every other stage."""
+    source_document = Path(transcript_path).name
+    provisions, schedules = parse_transcript(transcript_path, source_document=source_document)
+    return load_parsed_governance_corpus(
+        cur, provisions=provisions, schedules=schedules, source_document=source_document,
+        short_name=short_name, full_title=full_title, citation=citation,
+        instrument_kind=instrument_kind, code_prefix=code_prefix, gazette_date=gazette_date,
+        amends_instrument_id=amends_instrument_id, notes=notes,
+    )
 
 
 if __name__ == "__main__":
