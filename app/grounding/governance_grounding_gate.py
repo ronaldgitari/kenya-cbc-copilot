@@ -76,12 +76,25 @@ from app.retrieval.governance_retriever import get_provision_by_code, get_schedu
 # all" -- a confusing, misleading result given the answer visibly *did*
 # cite real content.
 #
-# Fix: build the prefix alternation from regulatory_instruments.code_prefix
-# itself (see _get_known_code_prefixes below), so a newly loaded instrument
-# is recognized automatically -- no file to remember to edit. Prefixes are
-# sorted longest-first so a shorter prefix that's a substring of a longer
-# one (there are none today, but nothing guarantees there won't be) can't
-# shadow it in the alternation.
+# Fix: derive the prefix alternation from the citation_code values already
+# stored on regulatory_provisions/regulatory_schedules (see
+# _get_known_code_prefixes below) -- NOT from a `code_prefix` column on
+# regulatory_instruments, because no such column exists (confirmed against
+# migration 011_timec_governance_schema.sql: code_prefix is only ever a
+# runtime parameter passed to load_governance_to_db.py, used to build each
+# child row's citation_code at load time -- it was never persisted on the
+# instrument row itself). A first version of this fix queried that
+# nonexistent column directly and broke every TIMEC/CUE question in
+# production with an UndefinedColumn error -- caught immediately from the
+# real error message, same day. Deriving prefixes from the citation codes
+# that actually exist is also strictly more correct than trusting a
+# separately-stored column would be: it can never drift out of sync with
+# what citations are actually recognized as real. Every code in this
+# scheme's prefix never contains a hyphen (CORT, CCE, CORT26, UGR26), so
+# splitting a real citation_code on its first "-" cleanly isolates it.
+# Prefixes are sorted longest-first in the alternation so a shorter one
+# that's a substring of a longer one (none today, but nothing guarantees
+# there won't be) can't shadow it.
 def _build_citation_re(prefixes: list[str]) -> re.Pattern:
     if not prefixes:
         # No instrument loaded at all -- match nothing, rather than crash or
@@ -92,12 +105,18 @@ def _build_citation_re(prefixes: list[str]) -> re.Pattern:
 
 
 def _get_known_code_prefixes(cur) -> list[str]:
-    """Every instrument's code_prefix currently in the DB (e.g. ["CORT",
-    "CCE", "CORT26", "UGR26"]) -- queried fresh each call rather than cached,
-    since this table is tiny and rarely written, and a stale cache here would
-    silently re-create the exact bug this function was added to fix the
-    first time a NEXT new instrument gets loaded."""
-    cur.execute("SELECT DISTINCT code_prefix FROM regulatory_instruments")
+    """Every citation-code prefix actually in use (e.g. ["CORT", "CCE",
+    "CORT26", "UGR26"]), derived from the real citation_code values on
+    regulatory_provisions and regulatory_schedules -- queried fresh each
+    call rather than cached, since both tables are small relative to this
+    query's frequency, and a stale cache here would silently re-create the
+    exact bug this function was added to fix the first time a NEXT new
+    instrument gets loaded."""
+    cur.execute(
+        "SELECT DISTINCT split_part(citation_code, '-', 1) FROM regulatory_provisions "
+        "UNION "
+        "SELECT DISTINCT split_part(citation_code, '-', 1) FROM regulatory_schedules"
+    )
     return [row[0] for row in cur.fetchall()]
 
 
