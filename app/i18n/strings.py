@@ -40,6 +40,8 @@ SW_STRINGS: dict[str, str] = {
     "nav.unassigned_submissions": "Mawasilisho Yasiyogawiwa",
     "nav.reported_blockers": "Vikwazo Vilivyoripotiwa",
     "nav.blocker_insights": "Uchambuzi wa Vikwazo",
+    "nav.document_intake": "Uwekaji wa Hati",
+    "nav.cue_guidelines": "Uliza kuhusu Miongozo ya CUE",
     "lang.toggle_label": "Lugha",
 
     # -- Home hero --
@@ -129,6 +131,76 @@ SW_STRINGS: dict[str, str] = {
         "halijaafikiwa na CORT, CCE, au Marekebisho ya 2026, au jaribu kuuliza kwa njia tofauti."
     ),
     "timec.citation_check": "Ukaguzi wa Rejeleo",
+
+    # -- Ask about CUE guidelines (full widget-level coverage; mirrors "Ask
+    # about TIMEC rules" above, scoped to the single UGR_2026 instrument) --
+    "cue.subheader": "Uliza kuhusu Miongozo ya CUE",
+    "cue.caption": (
+        "Uliza swali kwa lugha rahisi kuhusu Kanuni za Jumla za Vyuo Vikuu, 2026 (rasimu) za Tume "
+        "ya Elimu ya Vyuo Vikuu (CUE). Kila jibu lina uthibitisho kutoka nukuu halisi na "
+        "huangaliwa kabla ya kuonyeshwa -- jibu ambalo kanuni haziwezi kuthibitisha hurudi kama "
+        "lisilo na uthibitisho, kamwe si kubahatisha."
+    ),
+    "cue.your_question": "Swali lako",
+    "cue.your_question_placeholder": (
+        "mfano \"Ni mahitaji gani ya kuanzisha kampasi mpya ya chuo kikuu?\""
+    ),
+    "cue.advanced": "Mipangilio ya Ziada",
+    "cue.allow_superseded": (
+        "Ruhusu kunukuu sheria iliyobadilishwa (kwa swali la kihistoria pekee, mfano \"Kanuni za "
+        "2014 zilisema nini kabla ya rasimu hii?\")"
+    ),
+    "cue.excerpts_to_use": "Idadi ya nukuu za kutumia",
+    "cue.ask": "Uliza",
+    "cue.grounded_success": "Ina uthibitisho (imepita jaribio la {attempts})",
+    "cue.grounded_error": (
+        "Sijapata jibu lenye uthibitisho kwa hili katika Kanuni za Vyuo Vikuu -- jaribu kuuliza "
+        "kwa njia tofauti, au huenda hili bado halijashughulikiwa."
+    ),
+    "cue.no_content_warning": (
+        "Hakuna maudhui yanayohusiana na swali hili katika Kanuni za Jumla za Vyuo Vikuu, 2026 -- "
+        "huenda halijaafikiwa bado, au jaribu kuuliza kwa njia tofauti."
+    ),
+    "cue.citation_check": "Ukaguzi wa Rejeleo",
+
+    # -- Document Intake (full widget-level coverage) --
+    "intake.subheader": "Uwekaji wa Hati",
+    "intake.caption": (
+        "Pakia chanzo kipya cha maarifa. Wakala huangalia kama hati ina safu halisi ya maandishi "
+        "na, ikiwa ndivyo, hupendekeza bomba la uwekaji linalolingana nayo -- hakuna kinachoandikwa "
+        "kwenye hifadhidata hadi uthibitishe (au kurekebisha) pendekezo hilo. Hati iliyopigwa picha "
+        "(scanned), au ambayo wakala hawezi kuainisha, huenda kwenye 'Inahitaji ukaguzi' badala ya "
+        "kubahatisha."
+    ),
+    "intake.upload_label": "PDF ya kuweka",
+    "intake.description_label": "Hati hii ni nini?",
+    "intake.description_placeholder": "mfano \"Rasimu ya Kanuni za Jumla za Vyuo Vikuu za CUE, 2026\"",
+    "intake.submit": "Pakia na uainishe",
+    "intake.no_file": "Chagua PDF kwanza.",
+    "intake.no_description": "Ongeza maelezo mafupi kwanza.",
+    "intake.classifying": "Inasoma hati na kuangalia ni nini...",
+    "intake.uploaded": "Imepakiwa na kuainishwa -- tazama hapa chini.",
+    "intake.flag_ocr": "Hati iliyopigwa picha -- hakuna safu ya maandishi inayosomeka",
+    "intake.flag_unrecognized": "Haiendani na aina yoyote inayojulikana ya hati",
+    "intake.flag_low_confidence": "Imeainishwa, lakini bila uhakika wa kutosha",
+    "intake.flag_new_instrument": (
+        "Hati mpya ya kisheria/kikanuni -- inahitaji kiongozaji maalum kilichoandikwa kwa mkono "
+        "kabla ya kuwekwa"
+    ),
+    "intake.ready_header": "Tayari kuwekwa ({count})",
+    "intake.ready_none": "Hakuna kinachosubiri uthibitisho.",
+    "intake.learning_area": "Eneo la masomo / somo",
+    "intake.grade": "Daraja",
+    "intake.confirm_ingest": "Thibitisha na uweke",
+    "intake.ingesting": "Inaendesha hati ya uwekaji...",
+    "intake.ingest_success": "Imewekwa.",
+    "intake.ingest_failed": "Hati ya uwekaji imeshindwa -- tazama matokeo hapo juu.",
+    "intake.review_header": "Inahitaji ukaguzi ({count})",
+    "intake.review_none": "Hakuna kilichowekwa alama.",
+    "intake.approve_manual": "Idhinisha (inahitaji ujenzi wa mkono)",
+    "intake.reject": "Kataa",
+    "intake.manual_header": "Imeidhinishwa, inasubiri ujenzi wa mkono ({count})",
+    "intake.history_header": "Historia",
 
     # -- other reachable tabs: header + caption only --
     "unassigned.subheader": "Mawasilisho Yasiyogawiwa",

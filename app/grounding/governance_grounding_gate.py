@@ -60,11 +60,45 @@ from app.retrieval.governance_retriever import get_provision_by_code, get_schedu
 
 # Matches this project's governance citation scheme -- see
 # load_governance_to_db.py's module docstring for the scheme itself.
-# Deliberately enumerates the known instrument prefixes (CORT, CCE, CORT26)
-# rather than using a generic pattern, same choice Module 2's grounding gate
-# made for its own code scheme: a generic pattern risks matching incidental
-# text that merely looks citation-shaped.
-_CITATION_RE = re.compile(r"\b(?:CORT26|CORT|CCE)-(?:R\d+|SCH\d+[AB]?|PART-[IVXLCM]+)\b")
+#
+# REAL BUG, FIXED 2026-12-11: this used to enumerate known instrument
+# prefixes by hand (CORT, CCE, CORT26), the same choice Module 2's grounding
+# gate made for its own code scheme -- deliberate, to avoid a generic pattern
+# matching incidental text that merely looks citation-shaped. But that meant
+# every NEW instrument needed a matching hand-edit here, and this file was
+# never touched when UGR26 (Universities (General) Regulations, 2026) was
+# loaded -- confirmed in live use: a CUE-guidelines answer citing real,
+# verified codes like "UGR26-R16" and "UGR26-SCH1" came back completely
+# "not grounded" with no fabricated-citation flag at all, because
+# extract_citation_codes() found ZERO citation-shaped substrings in the text
+# (the old regex's alternation didn't include "UGR26"), which
+# check_grounding() then reported as "No governance citations found at
+# all" -- a confusing, misleading result given the answer visibly *did*
+# cite real content.
+#
+# Fix: build the prefix alternation from regulatory_instruments.code_prefix
+# itself (see _get_known_code_prefixes below), so a newly loaded instrument
+# is recognized automatically -- no file to remember to edit. Prefixes are
+# sorted longest-first so a shorter prefix that's a substring of a longer
+# one (there are none today, but nothing guarantees there won't be) can't
+# shadow it in the alternation.
+def _build_citation_re(prefixes: list[str]) -> re.Pattern:
+    if not prefixes:
+        # No instrument loaded at all -- match nothing, rather than crash or
+        # silently fall back to some stale hardcoded list.
+        return re.compile(r"(?!)")
+    ordered = sorted((re.escape(p) for p in prefixes), key=len, reverse=True)
+    return re.compile(rf"\b(?:{'|'.join(ordered)})-(?:R\d+|SCH\d+[AB]?|PART-[IVXLCM0-9]+)\b")
+
+
+def _get_known_code_prefixes(cur) -> list[str]:
+    """Every instrument's code_prefix currently in the DB (e.g. ["CORT",
+    "CCE", "CORT26", "UGR26"]) -- queried fresh each call rather than cached,
+    since this table is tiny and rarely written, and a stale cache here would
+    silently re-create the exact bug this function was added to fix the
+    first time a NEXT new instrument gets loaded."""
+    cur.execute("SELECT DISTINCT code_prefix FROM regulatory_instruments")
+    return [row[0] for row in cur.fetchall()]
 
 
 @dataclass
@@ -101,11 +135,17 @@ class GroundingResult:
         return [c.code for c in self.citations if c.verified]
 
 
-def extract_citation_codes(text: str) -> list[str]:
+def extract_citation_codes(text: str, prefixes: list[str]) -> list[str]:
     """Pulls every citation-shaped code out of `text`, in order of first
-    appearance, de-duplicated. Doesn't verify anything yet."""
+    appearance, de-duplicated. Doesn't verify anything yet. `prefixes` is
+    every instrument's code_prefix currently in the DB (see
+    _get_known_code_prefixes) -- a code whose prefix isn't in this list
+    isn't recognized as a citation at all (not even as a fabricated one),
+    same failure mode the module docstring above describes for UGR26 before
+    this fix."""
+    citation_re = _build_citation_re(prefixes)
     seen: list[str] = []
-    for m in _CITATION_RE.finditer(text):
+    for m in citation_re.finditer(text):
         code = m.group(0)
         if code not in seen:
             seen.append(code)
@@ -129,7 +169,7 @@ def check_grounding(cur, text: str, *, require_at_least_one: bool = True,
     a grounding failure, because presenting superseded law as current is the
     failure mode this extra check exists to catch (see module docstring).
     """
-    codes = extract_citation_codes(text)
+    codes = extract_citation_codes(text, _get_known_code_prefixes(cur))
     citations: list[Citation] = []
     for code in codes:
         is_schedule = "-SCH" in code
