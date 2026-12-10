@@ -436,6 +436,7 @@ _MAIN_NAV_ITEMS = [
     ("nav.classroom_simulator", "Classroom Simulator", "Classroom Simulator"),
     ("nav.practicum_logbook", "Practicum Logbook", "Practicum Logbook"),
     ("nav.timec_rules", "Ask about TIMEC rules", "Ask about TIMEC rules"),
+    ("nav.cue_guidelines", "Ask about CUE guidelines", "Ask about CUE guidelines"),
 ]
 _SECONDARY_NAV_ITEMS = [
     ("nav.unassigned_submissions", "Unassigned Submissions", "Unassigned Submissions"),
@@ -819,6 +820,101 @@ if selected == "Ask about TIMEC rules":
                         # docstring for why that distinction matters (added
                         # 2026-12-04 after a stress test found CORT-R20's own
                         # note didn't name CORT26-R20 even though the FK did).
+                        detail = f"replaced by {c.replacement_code}" if c.replacement_code else (
+                            (c.node or {}).get("supersession_note") or ""
+                        )
+                        flags.append(f"⚠️ SUPERSEDED{f' ({detail})' if detail else ''}")
+                    if c.partial_amendment:
+                        flags.append("ℹ️ PARTIAL AMENDMENT — not the full current text")
+                    flag_str = ("  " + "  ".join(flags)) if flags else ""
+                    title = ""
+                    if c.kind == "provision" and c.node and c.node.get("margin_title"):
+                        title = f" — {c.node['margin_title']}"
+                    elif c.kind == "schedule" and c.node:
+                        title = f" — {c.node.get('schedule_ordinal', '')} Schedule"
+                    st.write(f"✅  `{c.code}`{title}{flag_str}")
+
+if selected == "Ask about CUE guidelines":
+    # Mirrors "Ask about TIMEC rules" above (same answer_question() call,
+    # same spinner -> grounded/not-grounded -> citation-expander flow), but
+    # scoped to the single Universities (General) Regulations, 2026
+    # instrument loaded via load_university_regulations_to_db.py under
+    # short_name "UGR_2026" -- no instrument picker here, since (unlike
+    # TIMEC's three instruments) there's only ever meant to be one CUE
+    # instrument live at a time.
+    st.subheader(_t("cue.subheader", "Ask about CUE guidelines"))
+    st.caption(_t("cue.caption",
+        "Ask a plain-language question about the Commission for University Education's "
+        "Universities (General) Regulations, 2026 (draft). Every answer is grounded in real "
+        "excerpts and checked before it's shown -- an answer the regulations can't support "
+        "comes back as not grounded, never a guess."
+    ))
+    cue_query = st.text_input(
+        _t("cue.your_question", "Your question"),
+        placeholder=_t("cue.your_question_placeholder",
+                        'e.g. "What are the requirements for establishing a university campus?"'),
+        key="cue_query",
+    )
+
+    with st.expander(_t("cue.advanced", "Advanced")):
+        cue_allow_superseded = st.checkbox(
+            _t("cue.allow_superseded",
+               "Allow citing superseded law (only for a deliberately historical question, "
+               "e.g. \"what did the 2014 Regulations say before this draft?\")"),
+            value=False,
+            key="cue_allow_superseded",
+        )
+        cue_top_k = st.number_input(
+            _t("cue.excerpts_to_use", "Excerpts to use"),
+            min_value=1, max_value=10, value=5, key="cue_top_k",
+        )
+
+    if st.button(_t("cue.ask", "Ask"), type="primary") and cue_query:
+        with st.spinner("Checking the Universities Regulations..."):
+            try:
+                with _cursor() as cur:
+                    result = answer_question(
+                        cur, _get_gateway(), cue_query, top_k=int(cue_top_k),
+                        instrument_short_name="UGR_2026",
+                        allow_superseded=cue_allow_superseded,
+                        language=st.session_state["ui_language"],
+                    )
+            except Exception as e:
+                _friendly_gateway_error(e)
+            else:
+                st.session_state["last_cue_result"] = result
+
+    cue_result = st.session_state.get("last_cue_result")
+    if cue_result is not None:
+        if not cue_result.retrieved_codes:
+            st.warning(_t("cue.no_content_warning",
+                "No relevant content found for this question in the Universities (General) "
+                "Regulations, 2026 -- it may not be covered yet, or try rephrasing."
+            ))
+        else:
+            if cue_result.grounded:
+                st.success(
+                    _t("cue.grounded_success", "Grounded (passed on attempt {attempts})")
+                    .format(attempts=cue_result.attempts)
+                )
+            else:
+                st.error(_t("cue.grounded_error",
+                    "I couldn't find a grounded answer to this in the Universities Regulations "
+                    "-- try rephrasing, or this may not be covered yet."
+                ))
+            st.write(cue_result.answer_text)
+            st.caption(
+                f"Excerpts offered: {cue_result.retrieved_codes} · "
+                f"tokens in={cue_result.input_tokens} out={cue_result.output_tokens} · "
+                f"{cue_result.latency_seconds:.2f}s"
+            )
+            with st.expander(_t("cue.citation_check", "Citation check")):
+                for c in cue_result.grounding.citations:
+                    if not c.verified:
+                        st.write(f"❌ FABRICATED  `{c.code}`")
+                        continue
+                    flags = []
+                    if c.superseded:
                         detail = f"replaced by {c.replacement_code}" if c.replacement_code else (
                             (c.node or {}).get("supersession_note") or ""
                         )
