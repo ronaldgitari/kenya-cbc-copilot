@@ -99,9 +99,9 @@ from app.ingestion.intake_agent import (
     create_intake_record,
     list_intake,
     mark_ingested,
-    run_known_ingestion,
     save_upload,
     set_status,
+    stream_known_ingestion,
     update_metadata,
 )
 from app.retrieval.curriculum_retriever import (
@@ -1753,17 +1753,31 @@ if selected == "Document Intake":
                 with _cursor() as cur:
                     update_metadata(cur, rec["id"], new_meta)
                 rec["detected_metadata"] = new_meta
-                with st.spinner(_t("intake.ingesting",
-                                    "Running the ingestion script... this can take a few minutes.")):
-                    result = run_known_ingestion(rec)
-                if result["ok"]:
+
+                # Live progress window: each line the real script prints shows up here
+                # as it happens, rather than a spinner with no visibility until the end.
+                run_result: dict = {}
+                output_lines: list[str] = []
+                with st.status(
+                    _t("intake.ingesting", "Running the ingestion script..."), expanded=True
+                ) as status_box:
+                    for line in stream_known_ingestion(rec, run_result):
+                        output_lines.append(line)
+                        status_box.write(line)
+                    ok = run_result.get("returncode") == 0
+                    status_box.update(
+                        label=_t("intake.ingest_success", "Ingested.") if ok
+                              else _t("intake.ingest_failed", "The ingestion script failed."),
+                        state="complete" if ok else "error",
+                    )
+
+                full_output = "\n".join(output_lines)
+                if ok:
                     with _cursor() as cur:
-                        mark_ingested(cur, rec["id"], {"stdout": result["stdout"][-4000:]})
+                        mark_ingested(cur, rec["id"], {"stdout": full_output[-4000:]})
                     st.success(_t("intake.ingest_success", "Ingested."))
-                    st.code(result["stdout"] or "(no output)")
                 else:
-                    st.error(_t("intake.ingest_failed", "The ingestion script failed -- see output below."))
-                    st.code(result["stdout"] + "\n" + result["stderr"])
+                    st.error(_t("intake.ingest_failed", "The ingestion script failed -- see output above."))
                 st.rerun()
 
     st.markdown(f"##### {_t('intake.review_header', 'Needs review ({count})').format(count=len(needs_review))}")

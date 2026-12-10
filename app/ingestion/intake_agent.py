@@ -249,10 +249,20 @@ def mark_ingested(cur, intake_id: str, result: dict) -> None:
 # Running the real, existing script for a confirmed 'ready' record
 # ---------------------------------------------------------------------------
 
-def run_known_ingestion(record: dict) -> dict:
-    """Shells out to the real per-family script, exactly the arguments a
-    person would type by hand. Returns {"ok": bool, "stdout": str, "stderr": str}.
-    Caller is responsible for calling mark_ingested() once ok is True."""
+def stream_known_ingestion(record: dict, result: dict):
+    """Generator version of the old run_known_ingestion: shells out to the
+    real per-family script (same arguments a person would type by hand),
+    but yields each line of its output AS IT RUNS instead of waiting for
+    it to finish and handing back one block of text. The UI uses this to
+    show a live progress window (st.status) rather than a plain spinner
+    with no visibility -- ingestion can take a few minutes (embedding
+    generation isn't instant), and until now there was no way to tell it
+    was actually making progress versus hanging.
+
+    `result` is a plain dict the caller provides; this function sets
+    result["returncode"] once the process exits (after the last line is
+    yielded) -- a generator can't cleanly "return" a value to a `for`
+    loop, so the caller reads it from here once the loop ends."""
     import subprocess
 
     family = record["detected_family"]
@@ -268,13 +278,19 @@ def run_known_ingestion(record: dict) -> dict:
         module = "app.ingestion.load_sba_to_db"
         args = [path, metadata["learning_area"], str(metadata["grade"])]
     else:
-        return {"ok": False, "stdout": "", "stderr": f"No automated ingestion script for family {family!r}."}
+        result["returncode"] = 1
+        yield f"No automated ingestion script for family {family!r}."
+        return
 
-    proc = subprocess.run(
+    proc = subprocess.Popen(
         ["python3", "-m", module, *args],
         cwd=str(REPO_ROOT),
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,  # merge so the live window shows one in-order stream
         text=True,
-        timeout=900,  # embedding generation can be slow on modest hardware
+        bufsize=1,  # line-buffered, so each print() in the script shows up promptly
     )
-    return {"ok": proc.returncode == 0, "stdout": proc.stdout, "stderr": proc.stderr}
+    for line in proc.stdout:
+        yield line.rstrip("\n")
+    proc.wait(timeout=900)  # embedding generation can be slow on modest hardware
+    result["returncode"] = proc.returncode
