@@ -836,18 +836,26 @@ if selected == "Ask about TIMEC rules":
 
 if selected == "Ask about CUE guidelines":
     # Mirrors "Ask about TIMEC rules" above (same answer_question() call,
-    # same spinner -> grounded/not-grounded -> citation-expander flow), but
-    # scoped to the single Universities (General) Regulations, 2026
-    # instrument loaded via load_university_regulations_to_db.py under
-    # short_name "UGR_2026" -- no instrument picker here, since (unlike
-    # TIMEC's three instruments) there's only ever meant to be one CUE
-    # instrument live at a time.
+    # same spinner -> grounded/not-grounded -> citation-expander flow). No
+    # instrument picker here, since (unlike TIMEC's three instruments)
+    # there's only ever meant to be one CUE instrument live by default --
+    # but there IS a toggle between the two real candidates:
+    #   - UGR_2014 (L.N. 76 of 2014) -- still the current, binding law as
+    #     of 2026-12-11, confirmed with the user that the 2026 draft has
+    #     NOT been gazetted/commenced yet.
+    #   - UGR_2026 -- the draft Universities (General) Regulations, 2026,
+    #     which would eventually revoke UGR_2014 once (if) it comes into
+    #     force, but is not law yet.
+    # Default is UGR_2014 so a plain question answers from current law;
+    # the draft is opt-in via the toggle below, mirroring how TIMEC's own
+    # "allow superseded" toggle keeps historical/superseded law opt-in
+    # rather than the default.
     st.subheader(_t("cue.subheader", "Ask about CUE guidelines"))
     st.caption(_t("cue.caption",
         "Ask a plain-language question about the Commission for University Education's "
-        "Universities (General) Regulations, 2026 (draft). Every answer is grounded in real "
-        "excerpts and checked before it's shown -- an answer the regulations can't support "
-        "comes back as not grounded, never a guess."
+        "Universities Regulations, 2014 (L.N. 76 of 2014) -- the current, binding law. "
+        "Every answer is grounded in real excerpts and checked before it's shown -- an "
+        "answer the regulations can't support comes back as not grounded, never a guess."
     ))
     cue_query = st.text_input(
         _t("cue.your_question", "Your question"),
@@ -857,10 +865,16 @@ if selected == "Ask about CUE guidelines":
     )
 
     with st.expander(_t("cue.advanced", "Advanced")):
+        cue_use_draft = st.checkbox(
+            _t("cue.use_draft",
+               "Use the 2026 draft Regulations instead (NOT YET IN FORCE -- "
+               "only for checking what the pending draft would change)"),
+            value=False,
+            key="cue_use_draft",
+        )
         cue_allow_superseded = st.checkbox(
             _t("cue.allow_superseded",
-               "Allow citing superseded law (only for a deliberately historical question, "
-               "e.g. \"what did the 2014 Regulations say before this draft?\")"),
+               "Allow citing superseded law (only for a deliberately historical question)"),
             value=False,
             key="cue_allow_superseded",
         )
@@ -869,13 +883,20 @@ if selected == "Ask about CUE guidelines":
             min_value=1, max_value=10, value=5, key="cue_top_k",
         )
 
+    if cue_use_draft:
+        st.warning(_t("cue.draft_warning",
+            "⚠️ Showing the 2026 draft Universities (General) Regulations, which has NOT "
+            "been gazetted or commenced. It is not currently binding law."
+        ))
+
     if st.button(_t("cue.ask", "Ask"), type="primary") and cue_query:
+        cue_instrument = "UGR_2026" if cue_use_draft else "UGR_2014"
         with st.spinner("Checking the Universities Regulations..."):
             try:
                 with _cursor() as cur:
                     result = answer_question(
                         cur, _get_gateway(), cue_query, top_k=int(cue_top_k),
-                        instrument_short_name="UGR_2026",
+                        instrument_short_name=cue_instrument,
                         allow_superseded=cue_allow_superseded,
                         language=st.session_state["ui_language"],
                     )
@@ -883,14 +904,21 @@ if selected == "Ask about CUE guidelines":
                 _friendly_gateway_error(e)
             else:
                 st.session_state["last_cue_result"] = result
+                st.session_state["last_cue_instrument"] = cue_instrument
 
     cue_result = st.session_state.get("last_cue_result")
     if cue_result is not None:
+        cue_instrument_label = (
+            _t("cue.instrument_label_2026",
+               "the draft Universities (General) Regulations, 2026 (not yet in force)")
+            if st.session_state.get("last_cue_instrument") == "UGR_2026"
+            else _t("cue.instrument_label_2014", "the Universities Regulations, 2014")
+        )
         if not cue_result.retrieved_codes:
             st.warning(_t("cue.no_content_warning",
-                "No relevant content found for this question in the Universities (General) "
-                "Regulations, 2026 -- it may not be covered yet, or try rephrasing."
-            ))
+                "No relevant content found for this question in {instrument} -- it may not "
+                "be covered yet, or try rephrasing."
+            ).format(instrument=cue_instrument_label))
         else:
             if cue_result.grounded:
                 st.success(

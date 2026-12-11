@@ -133,22 +133,31 @@ SW_STRINGS: dict[str, str] = {
     "timec.citation_check": "Ukaguzi wa Rejeleo",
 
     # -- Ask about CUE guidelines (full widget-level coverage; mirrors "Ask
-    # about TIMEC rules" above, scoped to the single UGR_2026 instrument) --
+    # about TIMEC rules" above). Default instrument is UGR_2014 (current,
+    # binding law); UGR_2026 (draft, not yet in force) is opt-in via the
+    # "use draft" toggle. --
     "cue.subheader": "Uliza kuhusu Miongozo ya CUE",
     "cue.caption": (
-        "Uliza swali kwa lugha rahisi kuhusu Kanuni za Jumla za Vyuo Vikuu, 2026 (rasimu) za Tume "
-        "ya Elimu ya Vyuo Vikuu (CUE). Kila jibu lina uthibitisho kutoka nukuu halisi na "
-        "huangaliwa kabla ya kuonyeshwa -- jibu ambalo kanuni haziwezi kuthibitisha hurudi kama "
-        "lisilo na uthibitisho, kamwe si kubahatisha."
+        "Uliza swali kwa lugha rahisi kuhusu Kanuni za Vyuo Vikuu, 2014 (L.N. 76 ya 2014) za Tume "
+        "ya Elimu ya Vyuo Vikuu (CUE) -- sheria inayotumika sasa. Kila jibu lina uthibitisho "
+        "kutoka nukuu halisi na huangaliwa kabla ya kuonyeshwa -- jibu ambalo kanuni haziwezi "
+        "kuthibitisha hurudi kama lisilo na uthibitisho, kamwe si kubahatisha."
     ),
     "cue.your_question": "Swali lako",
     "cue.your_question_placeholder": (
         "mfano \"Ni mahitaji gani ya kuanzisha kampasi mpya ya chuo kikuu?\""
     ),
     "cue.advanced": "Mipangilio ya Ziada",
+    "cue.use_draft": (
+        "Tumia rasimu ya Kanuni za 2026 badala yake (BADO HAIJAANZA KUTUMIKA -- kwa kuangalia "
+        "mabadiliko yanayopendekezwa na rasimu pekee)"
+    ),
     "cue.allow_superseded": (
-        "Ruhusu kunukuu sheria iliyobadilishwa (kwa swali la kihistoria pekee, mfano \"Kanuni za "
-        "2014 zilisema nini kabla ya rasimu hii?\")"
+        "Ruhusu kunukuu sheria iliyobadilishwa (kwa swali la kihistoria pekee)"
+    ),
+    "cue.draft_warning": (
+        "⚠️ Inaonyesha rasimu ya Kanuni za Jumla za Vyuo Vikuu, 2026, ambazo bado hazijatangazwa "
+        "kwenye Gazeti wala kuanza kutumika. Si sheria inayotumika kwa sasa."
     ),
     "cue.excerpts_to_use": "Idadi ya nukuu za kutumia",
     "cue.ask": "Uliza",
@@ -158,8 +167,12 @@ SW_STRINGS: dict[str, str] = {
         "kwa njia tofauti, au huenda hili bado halijashughulikiwa."
     ),
     "cue.no_content_warning": (
-        "Hakuna maudhui yanayohusiana na swali hili katika Kanuni za Jumla za Vyuo Vikuu, 2026 -- "
-        "huenda halijaafikiwa bado, au jaribu kuuliza kwa njia tofauti."
+        "Hakuna maudhui yanayohusiana na swali hili katika {instrument} -- huenda halijaafikiwa "
+        "bado, au jaribu kuuliza kwa njia tofauti."
+    ),
+    "cue.instrument_label_2014": "Kanuni za Vyuo Vikuu, 2014",
+    "cue.instrument_label_2026": (
+        "rasimu ya Kanuni za Jumla za Vyuo Vikuu, 2026 (bado hazijaanza kutumika)"
     ),
     "cue.citation_check": "Ukaguzi wa Rejeleo",
 
