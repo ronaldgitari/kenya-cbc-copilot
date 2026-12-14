@@ -47,10 +47,10 @@ SW_STRINGS: dict[str, str] = {
 
     # -- Home hero --
     "home.description": (
-        "Msaidizi wa Somo la CBC na SBA — endesha hali ya kuigiza darasani, andika na kagua "
-        "maingizo ya mafunzo kwa vitendo, au uliza swali lenye uthibitisho kuhusu kanuni za TIMEC "
-        "— kila rejeleo hapa huangaliwa dhidi ya hifadhidata halisi ya KICD/SBA/sheria kabla ya "
-        "kuonyeshwa."
+        "Msaidizi wako wa kila siku wa kufundisha — panga masomo ya CBC, fanya mazoezi ya hali za "
+        "darasani au kamilisha ukaguzi wa mafunzo alioweka mkufunzi wako, na pata majibu wazi "
+        "kuhusu kanuni za TIMEC na za vyuo vikuu. Kila jibu huangaliwa dhidi ya hati rasmi halisi "
+        "kabla ya kukuonyeshwa."
     ),
 
     # -- Classroom Simulator roleplay mode (full widget-level coverage; now

@@ -632,11 +632,14 @@ if selected == _HOME:
     # Tabs already live in the sidebar, so this is just the brand hero --
     # name+icon, centered, then the one-line description 16.8mm below it
     # (2.1x the original 8mm gap), at 1/5 the size.
+    # Kept in step with what the app actually does -- last refreshed 2026-12-14 after adding
+    # trainer-assigned training scenarios, the CUE guidelines tab, and document intake; update this
+    # again whenever a new top-level capability is added, so it doesn't drift back out of date.
     _home_description_en = (
-        "The CBC Lesson &amp; SBA Co-Pilot &mdash; run a classroom roleplay scenario, log and "
-        "review practicum entries, or ask a "
-        "grounded question about TIMEC rules &mdash; every citation here is checked against "
-        "the real KICD/SBA/governance corpus before it's shown."
+        "Your everyday teaching companion &mdash; plan CBC lessons, practice classroom scenarios or "
+        "work through training checks your trainer has set for you, and get clear answers about "
+        "TIMEC and university rules. Every answer is checked against the real official documents "
+        "before you see it."
     )
     st.markdown(
         '<div class="home-hero">'
