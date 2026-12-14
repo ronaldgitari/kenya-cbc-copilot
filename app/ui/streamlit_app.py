@@ -1478,6 +1478,15 @@ if selected == "Training Simulator":
             # driven entirely by app.authoring.training_simulator. See that
             # module's own docstring for the grounding/retry discipline behind
             # every question and every piece of feedback shown here.
+            #
+            # UI (reworked 2026-12-14 per the user's request): a plain list of
+            # rows instead of a "pick one" dropdown -- each row shows its own
+            # status tag, posted/due dates (due date turns red with a hover
+            # tooltip when overdue -- computed, never stored, see
+            # training_simulator._assignment_status_label), and an expander
+            # with the description plus either a Start/Continue or a Review
+            # button. A completed row also gets a green tick next to its
+            # title so it reads as done at a glance even with the tag.
             with _cursor() as cur:
                 ts_assigned = list_assigned_scenarios(cur, sim_trainee_id)
 
@@ -1488,131 +1497,160 @@ if selected == "Training Simulator":
                     "pending": _t("ts.status_pending", "Pending"),
                     "in_progress": _t("ts.status_in_progress", "In progress"),
                     "completed": _t("ts.status_completed", "Completed"),
-                    "overdue": _t("ts.status_overdue", "Overdue"),
                 }
-                _TS_STATUS_BADGES = {
-                    "pending": "⬜", "in_progress": "🟦", "completed": "✅", "overdue": "🟥",
+                _TS_STATUS_COLORS = {
+                    "pending": "#6b7280", "in_progress": "#2563eb", "completed": "#16a34a",
                 }
-                ts_options = {
-                    f"{a['title']} — {_TS_STATUS_LABELS.get(a['display_status'], a['display_status'])}": a
-                    for a in ts_assigned
-                }
-                ts_chosen_label = st.selectbox(
-                    _t("ts.pick_assigned_scenario", "Pick an assigned scenario"),
-                    list(ts_options.keys()), key="ts_assigned_choice",
-                )
-                ts_chosen = ts_options[ts_chosen_label]
-                ts_assignment_id = ts_chosen["assignment_id"]
 
-                st.markdown(
-                    f"##### {_TS_STATUS_BADGES.get(ts_chosen['display_status'], '')} {ts_chosen['title']}"
-                )
-                st.write(ts_chosen["description"])
-                st.caption(
-                    _t("ts.scenario_meta", "Created {created} · Due {due} · Status: {status} · {n} question(s)")
-                    .format(
-                        created=ts_chosen["created_at"].date() if ts_chosen["created_at"] else "",
-                        due=ts_chosen["due_date"],
-                        status=_TS_STATUS_LABELS.get(ts_chosen["display_status"], ts_chosen["display_status"]),
-                        n=ts_chosen["num_questions"],
+                def _ts_status_tag_html(status: str) -> str:
+                    color = _TS_STATUS_COLORS.get(status, "#6b7280")
+                    label = _TS_STATUS_LABELS.get(status, status)
+                    return (
+                        f"<span style='background:{color}22; color:{color}; padding:2px 10px; "
+                        f"border-radius:999px; font-size:0.8em; font-weight:600; white-space:nowrap;'>"
+                        f"{label}</span>"
                     )
-                )
 
-                ts_question = st.session_state.get("ts_question")
-                ts_feedback = st.session_state.get("ts_feedback")
-                # Whether THIS rerun still has a live, in-progress question/feedback exchange for
-                # THIS assignment in session_state -- checked BEFORE branching on ts_chosen["status"]
-                # below. FIX (2026-12-14): submitting the LAST answer flips the assignment's DB status
-                # to 'completed' in the very same request that generated its feedback -- the previous
-                # version branched on ts_chosen["status"] first, so that final feedback (still sitting
-                # in session_state, about to be shown) was never reached; the rerun went straight to
-                # the bare "already completed" message instead. Checking has_live_session FIRST means
-                # that last feedback (and the summary generated alongside it, below) still gets shown
-                # before the assignment collapses to the plain "completed" view.
-                ts_has_live_session = ts_question is not None and ts_question.assignment_id == ts_assignment_id
+                def _ts_dates_line_html(a: dict) -> str:
+                    posted = a["created_at"].date() if a["created_at"] else ""
+                    if a["display_status"] == "overdue":
+                        overdue_tooltip = _t("ts.overdue_tooltip", "Overdue")
+                        due_html = (
+                            f"<span style='color:#dc2626; font-weight:600;' title='{overdue_tooltip}'>"
+                            f"{a['due_date']} ℹ️</span>"
+                        )
+                    else:
+                        due_html = str(a["due_date"])
+                    posted_label = _t("ts.posted_label", "Posted")
+                    due_label = _t("ts.due_label", "Due")
+                    return f"<small>{posted_label} {posted} &middot; {due_label}: {due_html}</small>"
 
-                if ts_chosen["status"] == "completed" and not ts_has_live_session:
-                    st.success(_t("ts.already_completed", "You've completed this scenario. Nice work!"))
-                    if st.button(_t("ts.review_results", "Review your results"), key="ts_review_results"):
-                        st.session_state["ts_reviewing"] = ts_assignment_id
-                        st.rerun()
-                    if st.session_state.get("ts_reviewing") == ts_assignment_id:
-                        _render_assignment_review(ts_assignment_id)
-                else:
-                    if ts_chosen["status"] != "completed":
-                        if st.button(_t("ts.start_continue", "Start / continue"), key="ts_start_continue"):
-                            try:
-                                with _cursor() as cur:
-                                    gw = _get_gateway()
-                                    ts_q = get_or_start_question(
-                                        cur, gw, ts_assignment_id, language=st.session_state["ui_language"],
-                                    )
-                            except Exception as e:
-                                _friendly_gateway_error(e)
-                            else:
-                                st.session_state["ts_question"] = ts_q
-                                st.session_state.pop("ts_feedback", None)
-                                st.rerun()
+                for a in ts_assigned:
+                    ts_assignment_id = a["assignment_id"]
+                    ts_question = st.session_state.get("ts_question")
+                    ts_feedback = st.session_state.get("ts_feedback")
+                    # FIX (2026-12-14): submitting the LAST answer flips the assignment's DB status to
+                    # 'completed' in the very same request that generated its feedback -- checking for a
+                    # live in-session question/feedback exchange FIRST (rather than branching on the
+                    # stored status first) means that last feedback (and the summary generated alongside
+                    # it) still gets shown before the row collapses to its plain completed state.
+                    ts_has_live_session = (
+                        ts_question is not None and ts_question.assignment_id == ts_assignment_id
+                    )
+                    ts_is_reviewing = st.session_state.get("ts_reviewing") == ts_assignment_id
+                    ts_row_active = ts_has_live_session or ts_is_reviewing
 
-                    if ts_has_live_session:
-                        if ts_question.completed:
-                            st.success(_t("ts.already_completed", "You've completed this scenario. Nice work!"))
-                        else:
-                            st.markdown(
-                                f"**{_t('ts.question_label', 'Question {n} of {total}').format(n=ts_question.question_number, total=ts_question.total_questions)}**"
-                            )
-                            st.info(ts_question.question_text)
+                    with st.container(border=True):
+                        row_title_col, row_tag_col = st.columns([4, 1])
+                        with row_title_col:
+                            tick = "✅ " if a["status"] == "completed" else ""
+                            st.markdown(f"**{tick}{a['title']}**")
+                        with row_tag_col:
+                            st.markdown(_ts_status_tag_html(a["status"]), unsafe_allow_html=True)
+                        st.markdown(_ts_dates_line_html(a), unsafe_allow_html=True)
 
-                            if ts_feedback is not None and ts_feedback["question_number"] == ts_question.question_number:
-                                ts_fb_result = ts_feedback["result"]
-                                if ts_fb_result.completed:
-                                    # The last question's answer/feedback was already persisted by
-                                    # submit_answer() before this rerun -- rendered via the shared
-                                    # reviewer (full Q&A history + the grounded summary, generated here
-                                    # on this first view and cached for the trainer/any later visit)
-                                    # rather than re-displaying just this one question's feedback alone.
-                                    st.success(_t("ts.scenario_complete", "Scenario complete -- nice work!"))
-                                    _render_assignment_review(ts_assignment_id)
-                                    if st.button(_t("ts.done", "Done"), key="ts_done"):
-                                        st.session_state.pop("ts_question", None)
-                                        st.session_state.pop("ts_feedback", None)
-                                        st.session_state.pop("ts_reviewing", None)
+                        with st.expander(_t("ts.view_details", "View details"), expanded=ts_row_active):
+                            st.write(a["description"])
+
+                            if a["status"] == "completed":
+                                if not ts_is_reviewing:
+                                    if st.button(_t("ts.review_results", "Review your results"),
+                                                 key=f"ts_review_{ts_assignment_id}"):
+                                        st.session_state["ts_reviewing"] = ts_assignment_id
                                         st.rerun()
-                                else:
-                                    st.markdown(f"##### {_t('ts.feedback_header', 'Feedback')}")
-                                    if not ts_fb_result.grounded:
-                                        st.warning(_t("ts.feedback_unverified_warning",
-                                            "A citation here could not be verified even after a retry -- "
-                                            "treat this as unverified and double-check before relying on it."
-                                        ))
-                                    st.write(ts_fb_result.feedback_text)
-                                    if ts_fb_result.citations:
-                                        st.caption(_t("ts.verified_citations_caption",
-                                                      "Verified citations -- expand to read the clause "
-                                                      "word-for-word:"))
-                                        _render_citation_clauses(ts_fb_result.citations)
-                                    if st.button(_t("ts.next_question", "Next question"), key="ts_next_question"):
-                                        st.session_state["ts_question"] = ts_fb_result.next_question
-                                        st.session_state.pop("ts_feedback", None)
-                                        st.rerun()
-                            else:
-                                ts_answer_key = f"ts_answer_{ts_assignment_id}_{ts_question.question_number}"
-                                ts_answer = st.text_area(_t("ts.your_answer", "Your answer"), key=ts_answer_key)
-                                if st.button(_t("ts.submit_answer", "Submit answer"), key="ts_submit_answer") and ts_answer:
+                            elif not ts_has_live_session:
+                                if st.button(_t("ts.start_continue", "Start / continue"),
+                                             key=f"ts_start_{ts_assignment_id}"):
                                     try:
                                         with _cursor() as cur:
                                             gw = _get_gateway()
-                                            ts_result = submit_answer(
-                                                cur, gw, ts_assignment_id, ts_answer,
+                                            ts_q = get_or_start_question(
+                                                cur, gw, ts_assignment_id,
                                                 language=st.session_state["ui_language"],
                                             )
                                     except Exception as e:
                                         _friendly_gateway_error(e)
                                     else:
-                                        st.session_state["ts_feedback"] = {
-                                            "question_number": ts_question.question_number, "result": ts_result,
-                                        }
+                                        st.session_state["ts_question"] = ts_q
+                                        st.session_state.pop("ts_feedback", None)
                                         st.rerun()
+
+                            if ts_is_reviewing:
+                                _render_assignment_review(ts_assignment_id)
+                                if st.button(_t("ts.close_review", "Close"),
+                                             key=f"ts_close_review_{ts_assignment_id}"):
+                                    st.session_state.pop("ts_reviewing", None)
+                                    st.rerun()
+
+                            if ts_has_live_session:
+                                if ts_question.completed:
+                                    st.success(_t("ts.already_completed",
+                                                   "You've completed this scenario. Nice work!"))
+                                else:
+                                    st.markdown(
+                                        f"**{_t('ts.question_label', 'Question {n} of {total}').format(n=ts_question.question_number, total=ts_question.total_questions)}**"
+                                    )
+                                    st.info(ts_question.question_text)
+
+                                    if (ts_feedback is not None
+                                            and ts_feedback["question_number"] == ts_question.question_number):
+                                        ts_fb_result = ts_feedback["result"]
+                                        if ts_fb_result.completed:
+                                            # The last question's answer/feedback was already persisted
+                                            # by submit_answer() before this rerun -- rendered via the
+                                            # shared reviewer (full Q&A history + the grounded summary,
+                                            # generated here on this first view and cached for the
+                                            # trainer/any later visit) rather than re-displaying just
+                                            # this one question's feedback alone.
+                                            st.success(_t("ts.scenario_complete", "Scenario complete -- nice work!"))
+                                            _render_assignment_review(ts_assignment_id)
+                                            if st.button(_t("ts.done", "Done"),
+                                                         key=f"ts_done_{ts_assignment_id}"):
+                                                st.session_state.pop("ts_question", None)
+                                                st.session_state.pop("ts_feedback", None)
+                                                st.session_state.pop("ts_reviewing", None)
+                                                st.rerun()
+                                        else:
+                                            st.markdown(f"##### {_t('ts.feedback_header', 'Feedback')}")
+                                            if not ts_fb_result.grounded:
+                                                st.warning(_t("ts.feedback_unverified_warning",
+                                                    "A citation here could not be verified even after a "
+                                                    "retry -- treat this as unverified and double-check "
+                                                    "before relying on it."
+                                                ))
+                                            st.write(ts_fb_result.feedback_text)
+                                            if ts_fb_result.citations:
+                                                st.caption(_t("ts.verified_citations_caption",
+                                                              "Verified citations -- expand to read the "
+                                                              "clause word-for-word:"))
+                                                _render_citation_clauses(ts_fb_result.citations)
+                                            if st.button(_t("ts.next_question", "Next question"),
+                                                         key=f"ts_next_question_{ts_assignment_id}"):
+                                                st.session_state["ts_question"] = ts_fb_result.next_question
+                                                st.session_state.pop("ts_feedback", None)
+                                                st.rerun()
+                                    else:
+                                        ts_answer_key = f"ts_answer_{ts_assignment_id}_{ts_question.question_number}"
+                                        ts_answer = st.text_area(_t("ts.your_answer", "Your answer"),
+                                                                  key=ts_answer_key)
+                                        if st.button(_t("ts.submit_answer", "Submit answer"),
+                                                     key=f"ts_submit_answer_{ts_assignment_id}") and ts_answer:
+                                            try:
+                                                with _cursor() as cur:
+                                                    gw = _get_gateway()
+                                                    ts_result = submit_answer(
+                                                        cur, gw, ts_assignment_id, ts_answer,
+                                                        language=st.session_state["ui_language"],
+                                                    )
+                                            except Exception as e:
+                                                _friendly_gateway_error(e)
+                                            else:
+                                                st.session_state["ts_feedback"] = {
+                                                    "question_number": ts_question.question_number,
+                                                    "result": ts_result,
+                                                }
+                                                st.rerun()
+
 
 if selected == "Create Training Scenario":
     # Trainer-facing authoring tab for the "Assigned scenario" mode above
