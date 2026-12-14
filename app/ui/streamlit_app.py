@@ -72,7 +72,6 @@ not, out of scope for the 2026-12-14 request that added it.)
 
 Run with:  streamlit run app/ui/streamlit_app.py
 """
-import base64
 import json
 import sys
 import tempfile
@@ -165,21 +164,76 @@ from app.storage.practicum_store import (
 # font/polish CSS pass. No tab, route, or behaviour below changes.
 _ASSETS_DIR = Path(__file__).resolve().parent.parent.parent / "assets"
 _FAVICON_PATH = _ASSETS_DIR / "favicon.png"
-# feather_mark.png is cropped tight to the feather's own ink (no padding),
-# unlike favicon.png (deliberately padded to a square for the browser tab).
-# The brand row's gap is set in CSS to an exact ~1.05mm, so the icon here
-# can't carry its own built-in margin or that gap would be larger than
-# intended.
-_FEATHER_MARK_PATH = _ASSETS_DIR / "feather_mark.png"
-# Inlined once as a data: URI so the brand icon+name row (sidebar and Home
-# hero) can be built as one small HTML snippet with exact, deliberate
-# spacing -- rather than two separate Streamlit elements that Streamlit's
-# own layout spaces apart however it likes.
-_FEATHER_DATA_URI = (
-    "data:image/png;base64," + base64.b64encode(_FEATHER_MARK_PATH.read_bytes()).decode("ascii")
-    if _FEATHER_MARK_PATH.exists()
-    else None
-)
+# Browser-tab favicon only -- still the old raster mark (favicon.png), since
+# that needs a rasterized image file, not inline SVG. Not part of the
+# 2026-12-14 leaf-SVG swap below; ask if you want this rasterized from the
+# new leaf too.
+
+# Line-art leaf mark (2026-12-14, replaces the old feather_mark.png raster
+# icon everywhere it appeared -- sidebar brand row and Home hero). Inlined as
+# raw SVG, not an <img>, so its stroke color is one hex value in the markup
+# itself rather than a second baked-in image asset to keep in sync with the
+# theme's accent color.
+_BAPTISTA_LEAF_SVG_TEMPLATE = """
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" class="{css_class}" fill="none" aria-hidden="true">
+  <path
+    d="M29.5 6.5C29.5 6.5 29.8 19.2 23.4 25.6C17.8 31.2 9.4 30.6 6.8 28.0C4.2 25.4 3.6 17.0 9.2 11.4C15.6 5.0 29.5 6.5 29.5 6.5Z"
+    stroke="{color}"
+    stroke-width="2.2"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M7.5 28.5L26.5 9.5"
+    stroke="{color}"
+    stroke-width="2.1"
+    stroke-linecap="round"
+  />
+  <path
+    d="M13.5 22.5L13.0 16.5"
+    stroke="{color}"
+    stroke-width="1.8"
+    stroke-linecap="round"
+  />
+  <path
+    d="M17.5 18.5L17.0 12.5"
+    stroke="{color}"
+    stroke-width="1.8"
+    stroke-linecap="round"
+  />
+  <path
+    d="M21.5 14.5L21.0 10.0"
+    stroke="{color}"
+    stroke-width="1.8"
+    stroke-linecap="round"
+  />
+  <path
+    d="M13.5 22.5L19.5 23.0"
+    stroke="{color}"
+    stroke-width="1.8"
+    stroke-linecap="round"
+  />
+  <path
+    d="M17.5 18.5L23.5 19.0"
+    stroke="{color}"
+    stroke-width="1.8"
+    stroke-linecap="round"
+  />
+  <path
+    d="M21.5 14.5L26.0 15.0"
+    stroke="{color}"
+    stroke-width="1.8"
+    stroke-linecap="round"
+  />
+</svg>
+""".strip()
+
+
+def _leaf_svg(size: str, color: str = "#D95338") -> str:
+    """Returns the leaf mark sized via the existing .brand-icon--{size} CSS
+    class (height set there, width:auto -- same sizing contract the old
+    <img> used) rather than literal width/height attributes, so it drops
+    into _brand_row() below unchanged."""
+    return _BAPTISTA_LEAF_SVG_TEMPLATE.format(css_class=f"brand-icon--{size}", color=color)
 
 st.set_page_config(
     page_title="Baptista",
@@ -579,10 +633,7 @@ def _brand_row(size: str) -> str:
     """Icon+name lockup as one HTML snippet, so the gap between them is the
     exact ~1.05mm asked for rather than whatever gap Streamlit's own layout
     would put between two separate elements. `size` is "sidebar" or "home"."""
-    icon_html = (
-        f'<img class="brand-icon--{size}" src="{_FEATHER_DATA_URI}" alt="">'
-        if _FEATHER_DATA_URI else ""
-    )
+    icon_html = _leaf_svg(size)
     return (
         f'<div class="brand-row brand-row--{size}">'
         f'{icon_html}<span class="brand-text--{size}">Baptista</span>'
