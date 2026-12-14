@@ -1,0 +1,13 @@
+# Requirements for the FastAPI backend only (web/backend/main.py).
+# Deliberately NOT the same as the repo-root requirements.txt: this skips
+# streamlit, reportlab and python-docx, which the API routes never import,
+# so Render's build stays smaller and faster.
+fastapi>=0.110
+uvicorn[standard]>=0.29
+python-multipart>=0.0.9
+python-dotenv>=1.0
+psycopg[binary]>=3.1
+openai>=1.0
+pydantic>=2.0
+tenacity>=8.2
+sentence-transformers>=3.0

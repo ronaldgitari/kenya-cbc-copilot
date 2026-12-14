@@ -10,9 +10,11 @@ streamlit_app.py. Run with:
 
     uvicorn web.backend.main:app --reload --port 8000
 
-CORS is wide open to localhost dev ports here; tighten `allow_origins` to
-the deployed frontend's real origin before this goes anywhere public.
+CORS always allows the local Vite dev ports; add the deployed frontend's
+real origin(s) via the ALLOWED_ORIGINS env var (comma-separated) rather
+than editing this file.
 """
+import os
 import sys
 from contextlib import contextmanager
 from datetime import date
@@ -39,9 +41,19 @@ from app.storage.practicum_store import get_entries_for_trainee
 
 app = FastAPI(title="Baptista API", version="0.1.0")
 
+# Allowed origins come from the ALLOWED_ORIGINS env var (comma-separated),
+# e.g. "https://baptista.vercel.app,https://baptista-git-web-custom-site.vercel.app"
+# so the deployed Vercel URL(s) can be added without touching this file.
+# The two local Vite dev ports are always included so local development
+# keeps working regardless of what's set in production.
+_extra_origins = [
+    origin.strip()
+    for origin in os.environ.get("ALLOWED_ORIGINS", "").split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", *_extra_origins],
     allow_methods=["*"],
     allow_headers=["*"],
 )
