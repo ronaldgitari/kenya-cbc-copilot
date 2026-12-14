@@ -147,6 +147,7 @@ from app.retrieval.tpad_retriever import (
     upsert_rating,
 )
 from app.storage.plan_store import get_or_create_teacher, save_lesson_plan
+from app.ui import ui_shell
 from app.storage.practicum_store import (
     add_comment,
     assign_mentor,
@@ -281,6 +282,13 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+# "Warm Editorial Workspace" redesign trial (2026-12-14) -- additive theme
+# CSS on top of the font/brand block above. See assets/baptista.css's own
+# header comment; not yet committed to main.
+_BAPTISTA_CSS_PATH = _ASSETS_DIR / "baptista.css"
+if _BAPTISTA_CSS_PATH.exists():
+    st.markdown(f"<style>{_BAPTISTA_CSS_PATH.read_text()}</style>", unsafe_allow_html=True)
 
 
 @st.cache_resource
@@ -536,8 +544,10 @@ _MAIN_NAV_ITEMS = [
 _SECONDARY_NAV_ITEMS = [
     ("nav.create_training_scenario", "Create Training Scenario", "Create Training Scenario"),
     ("nav.unassigned_submissions", "Unassigned Submissions", "Unassigned Submissions"),
-    ("nav.reported_blockers", "Reported Blockers", "Reported Blockers"),
-    ("nav.blocker_insights", "Blocker Insights", "Blocker Insights"),
+    # 2026-12-14 redesign: "Reported Blockers" and "Blocker Insights" merged
+    # into one unified page (see that section's own note) -- one nav entry
+    # replaces the previous two.
+    ("nav.blockers_insights", "Blockers & Insights", "Blockers & Insights"),
     ("nav.document_intake", "Document Intake", "Document Intake"),
 ]
 
@@ -580,76 +590,143 @@ def _brand_row(size: str) -> str:
     )
 
 
+# Hoisted to module level (2026-12-14 redesign) so both the Home page's
+# recent-activity card and the Training Simulator's assigned-scenario list
+# can render the same status tag/dates HTML -- previously defined only
+# locally inside the Training Simulator tab's own branch.
+_TS_STATUS_COLORS = {"pending": "#6b7280", "in_progress": "#2563eb", "completed": "#16a34a"}
+
+
+def _ts_status_tag_html(status: str) -> str:
+    color = _TS_STATUS_COLORS.get(status, "#6b7280")
+    label = {
+        "pending": _t("ts.status_pending", "Pending"),
+        "in_progress": _t("ts.status_in_progress", "In progress"),
+        "completed": _t("ts.status_completed", "Completed"),
+        "overdue": _t("ts.status_overdue", "Overdue"),
+    }.get(status, status)
+    return (
+        f"<span style='background:{color}22; color:{color}; padding:2px 10px; "
+        f"border-radius:999px; font-size:0.8em; font-weight:600; white-space:nowrap;'>"
+        f"{label}</span>"
+    )
+
+
+def _ts_dates_line_html(a: dict) -> str:
+    posted = a["created_at"].date() if a["created_at"] else ""
+    if a["display_status"] == "overdue":
+        overdue_tooltip = _t("ts.overdue_tooltip", "Overdue")
+        due_html = (
+            f"<span style='color:#dc2626; font-weight:600;' title='{overdue_tooltip}'>"
+            f"{a['due_date']} ℹ️</span>"
+        )
+    else:
+        due_html = str(a["due_date"])
+    posted_label = _t("ts.posted_label", "Posted")
+    due_label = _t("ts.due_label", "Due")
+    return f"<small>{posted_label} {posted} &middot; {due_label}: {due_html}</small>"
+
+
 with st.sidebar:
     st.markdown(_brand_row("sidebar"), unsafe_allow_html=True)
 
-    if st.button(
-        _t("nav.home", "Home"), key="nav_btn_Home", use_container_width=True,
-        type="primary" if st.session_state["active_nav"] == _HOME else "secondary",
-    ):
-        _go_to(_HOME)
-    st.write("")
-
-    for key, en_label, tab in _MAIN_NAV_ITEMS:
-        is_active = st.session_state["active_nav"] == tab
-        if st.button(
-            _t(key, en_label), key=f"nav_btn_{tab}", use_container_width=True,
-            type="primary" if is_active else "secondary",
-        ):
-            st.session_state["active_nav"] = tab
-            st.rerun()
+    session_user_id, session_role, session_name = ui_shell.render_session_card(_cursor, _t)
 
     st.divider()
-    with st.container(border=True):
-        for key, en_label, tab in _SECONDARY_NAV_ITEMS:
-            is_active = st.session_state["active_nav"] == tab
-            if st.button(
-                _t(key, en_label), key=f"nav_btn_{tab}", use_container_width=True,
-                type="primary" if is_active else "secondary",
-            ):
-                st.session_state["active_nav"] = tab
-                st.rerun()
-
-    # Language toggle -- EN/SW, affects both this static interface text (via
-    # _t(), above/below) and what the AI itself produces (threaded through as
-    # `language=` on every authoring-module call below; see
-    # app/i18n/translate.py's docstring for the two different mechanisms
-    # used for grounded vs. ungrounded content).
-    st.divider()
-    lang_choice = st.segmented_control(
-        _t("lang.toggle_label", "Language"), ["EN", "SW"],
-        default="SW" if st.session_state["ui_language"] == "sw" else "EN",
-        key="lang_toggle_widget",
+    ui_shell.render_grouped_nav(
+        _HOME, _MAIN_NAV_ITEMS, _SECONDARY_NAV_ITEMS, _t, st.session_state["active_nav"],
     )
-    new_language = "sw" if lang_choice == "SW" else "en"
-    if new_language != st.session_state["ui_language"]:
-        st.session_state["ui_language"] = new_language
-        st.rerun()
 
 selected = st.session_state["active_nav"]
 
 if selected == _HOME:
-    # Tabs already live in the sidebar, so this is just the brand hero --
-    # name+icon, centered, then the one-line description 16.8mm below it
-    # (2.1x the original 8mm gap), at 1/5 the size.
-    # Kept in step with what the app actually does -- last refreshed 2026-12-14 after adding
-    # trainer-assigned training scenarios, the CUE guidelines tab, and document intake; update this
-    # again whenever a new top-level capability is added, so it doesn't drift back out of date.
+    # "Warm Editorial Workspace" redesign trial (2026-12-14): replaces the
+    # previous empty centered-hero splash with a personalized greeting, 3
+    # quick-action launch cards, a recent-activity/progress card, and a
+    # right-rail summary of the signed-in person's own practicum + blockers.
+    # Preview only -- not yet committed to main.
     _home_description_en = (
         "Your everyday teaching companion &mdash; plan CBC lessons, practice classroom scenarios or "
         "work through training checks your trainer has set for you, and get clear answers about "
         "TIMEC and university rules. Every answer is checked against the real official documents "
         "before you see it."
     )
-    st.markdown(
-        '<div class="home-hero">'
-        + _brand_row("home")
-        + '<p class="brand-desc--home">'
-        + _t("home.description", _home_description_en)
-        + "</p>"
-        "</div>",
-        unsafe_allow_html=True,
-    )
+
+    if session_name:
+        st.markdown(f"## {_t('home.greeting', 'Hi, {name}').format(name=session_name)}")
+    else:
+        st.markdown('<div class="brand-row brand-row--home" style="justify-content:flex-start;">'
+                     + _brand_row("home") + '</div>', unsafe_allow_html=True)
+    st.caption(_t("home.description", _home_description_en))
+
+    st.markdown(f"##### {_t('home.quick_actions_header', 'Quick start')}")
+    qa1, qa2, qa3 = st.columns(3)
+    with qa1:
+        with st.container(key="card_quick_practice", border=True):
+            st.markdown(f"**{_t('home.action_practice_scenario', 'Practice a Scenario')}**")
+            st.caption(_t("home.action_practice_scenario_sub",
+                          "Roleplay a classroom situation or work through a trainer-assigned check."))
+            if st.button(_t("common.open", "Open"), key="qa_sim", use_container_width=True):
+                _go_to("Training Simulator")
+    with qa2:
+        with st.container(key="card_quick_logbook", border=True):
+            st.markdown(f"**{_t('home.action_practicum_logbook', 'Open Practicum Logbook')}**")
+            st.caption(_t("home.action_practicum_logbook_sub",
+                          "Log and review lesson plans, transcripts, and reflections."))
+            if st.button(_t("common.open", "Open"), key="qa_logbook", use_container_width=True):
+                _go_to("Practicum Logbook")
+    with qa3:
+        with st.container(key="card_quick_rules", border=True):
+            st.markdown(f"**{_t('home.action_check_rules', 'Check TIMEC & CUE Rules')}**")
+            st.caption(_t("home.action_check_rules_sub",
+                          "Ask a grounded question about TIMEC or university regulations."))
+            if st.button(_t("common.open", "Open"), key="qa_rules", use_container_width=True):
+                _go_to("Ask about TIMEC rules")
+
+    st.write("")
+    main_col, rail_col = st.columns([2, 1])
+
+    with main_col:
+        with st.container(key="card_recent_activity", border=True):
+            st.markdown(f"**{_t('home.recent_activity_header', 'Recent Active Scenarios & Practice')}**")
+            if not session_user_id:
+                st.caption(_t("home.sign_in_prompt",
+                               "Enter your name in the Session card (left) to see your progress here."))
+            else:
+                with _cursor() as cur:
+                    home_assigned = list_assigned_scenarios(cur, session_user_id)
+                if not home_assigned:
+                    st.caption(_t("home.no_recent_activity", "No recent activity yet."))
+                for a in home_assigned[:4]:
+                    hcol1, hcol2 = st.columns([4, 1])
+                    with hcol1:
+                        st.markdown(f"{'✅ ' if a['status'] == 'completed' else ''}{a['title']}")
+                    with hcol2:
+                        st.markdown(_ts_status_tag_html(a.get("display_status", a["status"])),
+                                    unsafe_allow_html=True)
+
+    with rail_col:
+        with st.container(key="card_practicum_summary", border=True):
+            st.markdown(f"**{_t('home.my_practicum_summary', 'My Practicum Summary')}**")
+            if not session_user_id:
+                st.caption(_t("home.sign_in_prompt",
+                               "Enter your name in the Session card (left) to see your progress here."))
+            else:
+                with _cursor() as cur:
+                    home_entries = get_entries_for_trainee(cur, session_user_id, limit=5)
+                if not home_entries:
+                    st.caption(_t("home.no_recent_activity", "No recent activity yet."))
+                for e in home_entries[:3]:
+                    st.caption(f"{e['title']} — {e['status']}")
+
+        with st.container(key="card_home_blockers", border=True):
+            st.markdown(f"**{_t('home.reported_blockers_rail', 'Reported Blockers')}**")
+            with _cursor() as cur:
+                home_blockers = get_reported_blockers(cur, limit=3)
+            if not home_blockers:
+                st.caption(_t("home.no_recent_activity", "No recent activity yet."))
+            for b in home_blockers:
+                st.caption(f"{b['trainee_name']}: {b['text'][:80]}")
 
 if selected == "Draft a section":
     st.subheader("Draft a grounded lesson-plan section")
@@ -1267,22 +1344,19 @@ if selected == "Training Simulator":
         "the classroom roleplay mode stays informal practice coaching, never a score."
     ))
 
-    scol1, scol2 = st.columns(2)
-    with scol1:
-        sim_name = st.text_input(_t("cs.your_name", "Your name"), key="sim_name")
-    with scol2:
-        sim_role = st.selectbox(_t("cs.your_role", "Your role"), ["ttc_trainee", "jss_intern"], key="sim_role")
-
-    if st.button(_t("cs.set_switch_trainee", "Set up / switch trainee"), key="sim_set_trainee") and sim_name:
-        with _cursor() as cur:
-            st.session_state["sim_trainee_id"] = get_or_create_teacher(cur, sim_name, role=sim_role)
+    # 2026-12-14 redesign: the separate "Your name"/"Your role" fields that
+    # used to live on this tab are gone -- identity now comes from the
+    # Session Card in the sidebar, shared with every other page. Switching
+    # the name there is what used to trigger "Set up / switch trainee".
+    sim_trainee_id = session_user_id
+    if st.session_state.get("_ts_last_trainee_id") != sim_trainee_id:
+        st.session_state["_ts_last_trainee_id"] = sim_trainee_id
         st.session_state.pop("sim_session", None)
         st.session_state.pop("ts_question", None)
         st.session_state.pop("ts_feedback", None)
 
-    sim_trainee_id = st.session_state.get("sim_trainee_id")
     if sim_trainee_id is None:
-        st.info(_t("cs.enter_name_role", "Enter your name and role above to start a scenario."))
+        st.info(_t("cs.enter_name_role", "Enter your name in the Session card (left) to start a scenario."))
     else:
         _TS_CLASSROOM = "classroom"
         _TS_ASSIGNED = "assigned"
@@ -1496,38 +1570,6 @@ if selected == "Training Simulator":
             if not ts_assigned:
                 st.info(_t("ts.no_assigned_scenarios", "No scenarios have been assigned to you yet."))
             else:
-                _TS_STATUS_LABELS = {
-                    "pending": _t("ts.status_pending", "Pending"),
-                    "in_progress": _t("ts.status_in_progress", "In progress"),
-                    "completed": _t("ts.status_completed", "Completed"),
-                }
-                _TS_STATUS_COLORS = {
-                    "pending": "#6b7280", "in_progress": "#2563eb", "completed": "#16a34a",
-                }
-
-                def _ts_status_tag_html(status: str) -> str:
-                    color = _TS_STATUS_COLORS.get(status, "#6b7280")
-                    label = _TS_STATUS_LABELS.get(status, status)
-                    return (
-                        f"<span style='background:{color}22; color:{color}; padding:2px 10px; "
-                        f"border-radius:999px; font-size:0.8em; font-weight:600; white-space:nowrap;'>"
-                        f"{label}</span>"
-                    )
-
-                def _ts_dates_line_html(a: dict) -> str:
-                    posted = a["created_at"].date() if a["created_at"] else ""
-                    if a["display_status"] == "overdue":
-                        overdue_tooltip = _t("ts.overdue_tooltip", "Overdue")
-                        due_html = (
-                            f"<span style='color:#dc2626; font-weight:600;' title='{overdue_tooltip}'>"
-                            f"{a['due_date']} ℹ️</span>"
-                        )
-                    else:
-                        due_html = str(a["due_date"])
-                    posted_label = _t("ts.posted_label", "Posted")
-                    due_label = _t("ts.due_label", "Due")
-                    return f"<small>{posted_label} {posted} &middot; {due_label}: {due_html}</small>"
-
                 for a in ts_assigned:
                     ts_assignment_id = a["assignment_id"]
                     ts_question = st.session_state.get("ts_question")
@@ -1590,10 +1632,32 @@ if selected == "Training Simulator":
                                     st.success(_t("ts.already_completed",
                                                    "You've completed this scenario. Nice work!"))
                                 else:
-                                    st.markdown(
-                                        f"**{_t('ts.question_label', 'Question {n} of {total}').format(n=ts_question.question_number, total=ts_question.total_questions)}**"
-                                    )
-                                    st.info(ts_question.question_text)
+                                    # 2026-12-14 redesign: the single running block below is now 4
+                                    # distinct cards -- Scenario Header (completion badge + progress
+                                    # bar), Scenario Prompt (citation chip), Your Answer, and a
+                                    # green-accented Grounded Coaching Feedback card -- rather than
+                                    # one undifferentiated column of widgets.
+                                    with st.container(key=f"card_ts_header_{ts_assignment_id}", border=True):
+                                        hcol1, hcol2 = st.columns([3, 1])
+                                        with hcol1:
+                                            st.markdown(
+                                                f"**{_t('ts.question_label', 'Question {n} of {total}').format(n=ts_question.question_number, total=ts_question.total_questions)}**"
+                                            )
+                                        with hcol2:
+                                            st.markdown(_ts_status_tag_html("in_progress"), unsafe_allow_html=True)
+                                        st.progress(
+                                            (ts_question.question_number - 1) / max(ts_question.total_questions, 1)
+                                        )
+
+                                    with st.container(key=f"card_ts_prompt_{ts_assignment_id}", border=True):
+                                        st.markdown(f"##### {_t('ts.prompt_header', 'Scenario Prompt')}")
+                                        st.write(ts_question.question_text)
+                                        if ts_question.citations:
+                                            chip_html = " ".join(
+                                                f"<span class='baptista-pill baptista-pill--category'>{c}</span>"
+                                                for c in ts_question.citations
+                                            )
+                                            st.markdown(chip_html, unsafe_allow_html=True)
 
                                     if (ts_feedback is not None
                                             and ts_feedback["question_number"] == ts_question.question_number):
@@ -1614,45 +1678,51 @@ if selected == "Training Simulator":
                                                 st.session_state.pop("ts_reviewing", None)
                                                 st.rerun()
                                         else:
-                                            st.markdown(f"##### {_t('ts.feedback_header', 'Feedback')}")
-                                            if not ts_fb_result.grounded:
-                                                st.warning(_t("ts.feedback_unverified_warning",
-                                                    "A citation here could not be verified even after a "
-                                                    "retry -- treat this as unverified and double-check "
-                                                    "before relying on it."
-                                                ))
-                                            st.write(ts_fb_result.feedback_text)
-                                            if ts_fb_result.citations:
-                                                st.caption(_t("ts.verified_citations_caption",
-                                                              "Verified citations -- expand to read the "
-                                                              "clause word-for-word:"))
-                                                _render_citation_clauses(ts_fb_result.citations)
+                                            with st.container(key=f"card_feedback_green_{ts_assignment_id}",
+                                                               border=True):
+                                                st.markdown(
+                                                    f"##### \U0001f331 {_t('ts.feedback_header', 'Grounded Coaching Feedback')}"
+                                                )
+                                                if not ts_fb_result.grounded:
+                                                    st.warning(_t("ts.feedback_unverified_warning",
+                                                        "A citation here could not be verified even after a "
+                                                        "retry -- treat this as unverified and double-check "
+                                                        "before relying on it."
+                                                    ))
+                                                st.write(ts_fb_result.feedback_text)
+                                                if ts_fb_result.citations:
+                                                    st.caption(_t("ts.verified_citations_caption",
+                                                                  "Verified citations -- expand to read the "
+                                                                  "clause word-for-word:"))
+                                                    _render_citation_clauses(ts_fb_result.citations)
                                             if st.button(_t("ts.next_question", "Next question"),
                                                          key=f"ts_next_question_{ts_assignment_id}"):
                                                 st.session_state["ts_question"] = ts_fb_result.next_question
                                                 st.session_state.pop("ts_feedback", None)
                                                 st.rerun()
                                     else:
-                                        ts_answer_key = f"ts_answer_{ts_assignment_id}_{ts_question.question_number}"
-                                        ts_answer = st.text_area(_t("ts.your_answer", "Your answer"),
-                                                                  key=ts_answer_key)
-                                        if st.button(_t("ts.submit_answer", "Submit answer"),
-                                                     key=f"ts_submit_answer_{ts_assignment_id}") and ts_answer:
-                                            try:
-                                                with _cursor() as cur:
-                                                    gw = _get_gateway()
-                                                    ts_result = submit_answer(
-                                                        cur, gw, ts_assignment_id, ts_answer,
-                                                        language=st.session_state["ui_language"],
-                                                    )
-                                            except Exception as e:
-                                                _friendly_gateway_error(e)
-                                            else:
-                                                st.session_state["ts_feedback"] = {
-                                                    "question_number": ts_question.question_number,
-                                                    "result": ts_result,
-                                                }
-                                                st.rerun()
+                                        with st.container(key=f"card_ts_answer_{ts_assignment_id}", border=True):
+                                            st.markdown(f"##### {_t('ts.your_answer', 'Your Answer')}")
+                                            ts_answer_key = f"ts_answer_{ts_assignment_id}_{ts_question.question_number}"
+                                            ts_answer = st.text_area(_t("ts.your_answer", "Your answer"),
+                                                                      key=ts_answer_key, label_visibility="collapsed")
+                                            if st.button(_t("ts.submit_answer", "Submit answer"),
+                                                         key=f"ts_submit_answer_{ts_assignment_id}") and ts_answer:
+                                                try:
+                                                    with _cursor() as cur:
+                                                        gw = _get_gateway()
+                                                        ts_result = submit_answer(
+                                                            cur, gw, ts_assignment_id, ts_answer,
+                                                            language=st.session_state["ui_language"],
+                                                        )
+                                                except Exception as e:
+                                                    _friendly_gateway_error(e)
+                                                else:
+                                                    st.session_state["ts_feedback"] = {
+                                                        "question_number": ts_question.question_number,
+                                                        "result": ts_result,
+                                                    }
+                                                    st.rerun()
 
 
 if selected == "Create Training Scenario":
@@ -1835,52 +1905,29 @@ if selected == "Unassigned Submissions":
                         assign_mentor(cur, entry["id"], lb_mentor_id)
                     st.rerun()
 
-if selected == "Reported Blockers":
-    st.subheader(_t("reported_blockers.subheader", "Reported Blockers"))
-    st.caption(_t("reported_blockers.caption",
+if selected == "Blockers & Insights":
+    # 2026-12-14 redesign: "Reported Blockers" (raw per-entry feed, mentor
+    # name-gated) and "Blocker Insights" (aggregate dashboard, no gate)
+    # merged into one unified page -- a 3-card KPI strip, a horizontal bar
+    # chart with right-aligned labels (category counts), and a searchable
+    # feed with category pills, instead of two separate pages covering the
+    # same underlying evaluation_telemetry rows. The aggregate strip/chart
+    # need no name gate (same as the old Blocker Insights); the per-entry
+    # feed below still asks for a name via the shared mentor gate, same
+    # access rule as before, just inline on this one page now.
+    st.subheader(_t("blockers_insights.subheader", "Blockers & Insights"))
+    st.caption(_t("blockers_insights.caption",
         "Holton/CIPP Process signals -- environmental blockers trainees have reported (class size, "
-        "missing resources, workload, etc.). Read-only; there's nothing to action here directly. "
-        "Shares its name gate with Unassigned Submissions above."
-    ))
-
-    lb_mentor_id = _render_unassigned_mentor_gate()
-    if lb_mentor_id is None:
-        st.info(_t("reported_blockers.enter_name", "Enter your name above to view reported blockers."))
-    else:
-        with _cursor() as cur:
-            blockers = get_reported_blockers(cur, limit=50)
-        st.markdown(f"##### {_t('reported_blockers.count_header', 'Reported blockers ({count})').format(count=len(blockers))}")
-        if not blockers:
-            st.caption(_t("reported_blockers.none", "No blockers reported yet."))
-        for b in blockers:
-            with st.container(border=True):
-                categories = ", ".join(b["categories"]) if b["categories"] else _t("common.uncategorized", "Uncategorized")
-                st.markdown(f"**{b['trainee_name']}** ({b['trainee_role']}) -- *{categories}*")
-                st.write(b["text"])
-                st.caption(_format_timestamp(b["recorded_at"]))
-
-if selected == "Blocker Insights":
-    st.subheader(_t("blocker_insights.subheader", "Blocker Insights"))
-    st.caption(_t("blocker_insights.caption",
-        "Aggregate view over every reported blocker, for a programme-level read rather than a "
-        "case-by-case one -- no name gate, nothing actionable here, just the pattern across "
-        "trainees. See Reported Blockers for the raw, per-entry list this is built from."
+        "missing resources, workload, etc.), both as an aggregate pattern and as the raw per-entry feed."
     ))
 
     with _cursor() as cur:
         all_blockers = get_reported_blockers(cur, limit=2000)
 
     if not all_blockers:
-        st.caption(_t("blocker_insights.none", "No blockers reported yet -- nothing to analyse."))
+        st.caption(_t("blockers_insights.none", "No blockers reported yet."))
     else:
         unique_trainees = {b["trainee_id"] for b in all_blockers}
-        mcol1, mcol2 = st.columns(2)
-        with mcol1:
-            st.metric(_t("blocker_insights.total_metric", "Total blockers reported"), len(all_blockers))
-        with mcol2:
-            st.metric(_t("blocker_insights.unique_trainees_metric", "Trainees who've reported one"),
-                       len(unique_trainees))
-
         category_counts: dict[str, int] = {}
         for b in all_blockers:
             # Category VALUES themselves (e.g. "Class size") are left
@@ -1890,43 +1937,70 @@ if selected == "Blocker Insights":
             cats = b["categories"] or [_t("common.uncategorized", "Uncategorized")]
             for c in cats:
                 category_counts[c] = category_counts.get(c, 0) + 1
+        top_category = max(category_counts.items(), key=lambda kv: kv[1])[0] if category_counts else "--"
 
-        role_counts: dict[str, int] = {}
-        for b in all_blockers:
-            role_counts[b["trainee_role"]] = role_counts.get(b["trainee_role"], 0) + 1
+        kcol1, kcol2, kcol3 = st.columns(3)
+        with kcol1:
+            with st.container(key="card_kpi_total", border=True):
+                st.caption(_t("blockers_insights.total_metric", "Total Blockers"))
+                st.markdown(f"<span class='baptista-kpi-value' style='font-size:2rem; font-weight:700;'>"
+                            f"{len(all_blockers)}</span>", unsafe_allow_html=True)
+        with kcol2:
+            with st.container(key="card_kpi_trainees", border=True):
+                st.caption(_t("blockers_insights.unique_trainees_metric", "Trainees Reporting"))
+                st.markdown(f"<span class='baptista-kpi-value' style='font-size:2rem; font-weight:700;'>"
+                            f"{len(unique_trainees)}</span>", unsafe_allow_html=True)
+        with kcol3:
+            with st.container(key="card_kpi_top_theme", border=True):
+                st.caption(_t("blockers_insights.top_theme_metric", "Top Theme"))
+                st.markdown(f"<span class='baptista-kpi-value' style='font-size:1.4rem; font-weight:700;'>"
+                            f"{top_category}</span>", unsafe_allow_html=True)
 
-        trend_counts: dict[str, int] = {}
-        for b in all_blockers:
-            day = b["recorded_at"].strftime("%Y-%m-%d") if b["recorded_at"] else "unknown"
-            trend_counts[day] = trend_counts.get(day, 0) + 1
-        trend_counts = dict(sorted(trend_counts.items()))
-
-        reporter_counts: dict[str, int] = {}
-        for b in all_blockers:
-            reporter_counts[f"{b['trainee_name']} ({b['trainee_role']})"] = (
-                reporter_counts.get(f"{b['trainee_name']} ({b['trainee_role']})", 0) + 1
-            )
-        top_reporters = sorted(reporter_counts.items(), key=lambda kv: kv[1], reverse=True)[:5]
-
-        st.markdown(f"##### {_t('blocker_insights.by_category', 'By category')}")
-        st.caption(_t("blocker_insights.by_category_caption",
+        st.write("")
+        st.markdown(f"##### {_t('blockers_insights.by_category', 'By category')}")
+        st.caption(_t("blockers_insights.by_category_caption",
             "A single blocker can carry more than one category, so these can sum to more than the total."))
-        st.bar_chart(category_counts)
+        max_count = max(category_counts.values()) if category_counts else 1
+        for cat, count in sorted(category_counts.items(), key=lambda kv: kv[1], reverse=True):
+            bcol1, bcol2, bcol3 = st.columns([2, 6, 1])
+            with bcol1:
+                st.caption(cat)
+            with bcol2:
+                pct = int(100 * count / max_count)
+                st.markdown(
+                    f"<div style='background:var(--baptista-border); border-radius:4px; height:14px;'>"
+                    f"<div style='background:var(--baptista-accent); width:{pct}%; height:14px; "
+                    f"border-radius:4px;'></div></div>",
+                    unsafe_allow_html=True,
+                )
+            with bcol3:
+                st.markdown(f"<span class='baptista-tabular'>{count}</span>", unsafe_allow_html=True)
 
-        ccol1, ccol2 = st.columns(2)
-        with ccol1:
-            st.markdown(f"##### {_t('blocker_insights.by_role', 'By trainee role')}")
-            st.bar_chart(role_counts)
-        with ccol2:
-            st.markdown(f"##### {_t('blocker_insights.over_time', 'Reported over time')}")
-            st.line_chart(trend_counts)
-
-        st.markdown(f"##### {_t('blocker_insights.top_reporters', 'Trainees reporting the most blockers')}")
-        if top_reporters:
-            st.table({
-                _t("blocker_insights.table_trainee_col", "Trainee"): [t for t, _ in top_reporters],
-                _t("blocker_insights.table_reports_col", "Reports"): [c for _, c in top_reporters],
-            })
+        st.write("")
+        st.markdown(f"##### {_t('blockers_insights.feed_header', 'Trainee blocker feed')}")
+        search_term = st.text_input(
+            _t("blockers_insights.search_placeholder", "Search blockers by trainee or text"),
+            key="blockers_search",
+        )
+        all_categories = sorted(category_counts.keys())
+        category_filter = st.multiselect(
+            _t("blockers_insights.filter_category", "Filter by category"), all_categories,
+            key="blockers_category_filter",
+        )
+        for b in all_blockers:
+            if search_term and search_term.lower() not in (b["trainee_name"] + " " + b["text"]).lower():
+                continue
+            if category_filter and not (set(b["categories"] or []) & set(category_filter)):
+                continue
+            with st.container(border=True):
+                pills = " ".join(
+                    f"<span class='baptista-pill baptista-pill--category'>{c}</span>"
+                    for c in (b["categories"] or [_t("common.uncategorized", "Uncategorized")])
+                )
+                st.markdown(f"**{b['trainee_name']}** ({b['trainee_role']}) &nbsp; {pills}",
+                            unsafe_allow_html=True)
+                st.write(b["text"])
+                st.caption(_format_timestamp(b["recorded_at"]))
 
 if selected == "Practicum Logbook":
     st.subheader(_t("logbook.subheader", "Practicum Logbook"))

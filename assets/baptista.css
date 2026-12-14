@@ -1,0 +1,81 @@
+/* "Warm Editorial Workspace" theme -- 2026-12-14 UI redesign trial.
+   Preview only (see docs/BACKLOG.md and the ui/warm-editorial-workspace
+   branch note); not yet committed to main. Loaded once at app start via
+   st.markdown(..., unsafe_allow_html=True) in streamlit_app.py, additively
+   on top of the existing inline CSS block (font-family, brand-row, etc.) --
+   nothing here is meant to replace that block, only extend it.
+*/
+
+:root {
+    --baptista-canvas: #F8F7F4;
+    --baptista-card: #FFFFFF;
+    --baptista-sidebar: #F3F1EC;
+    --baptista-text: #1C1B18;
+    --baptista-border: #E5E2DC;
+    --baptista-accent: #D95338;
+    --baptista-green: #2B7A5B;
+}
+
+/* Tabular figures for anything that's a metric or a date, so columns of
+   numbers/dates line up instead of jittering with proportional digits. */
+.baptista-tabular, .stMetric, [data-testid="stMetricValue"],
+.baptista-date, .baptista-kpi-value {
+    font-variant-numeric: tabular-nums;
+}
+
+/* Hide Streamlit's own hamburger menu, footer and "Deploy" button -- this is
+   a client-facing workspace, not a Streamlit Cloud dev console. */
+#MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"] {
+    visibility: hidden;
+    height: 0;
+}
+
+/* The cached-resource connection/gateway status text Streamlit sometimes
+   prints above the app (from @st.cache_resource) floated over the top of
+   the first block of content on some reruns -- pin it out of the flow so it
+   can never overlap real content. */
+div[data-testid="stStatusWidget"] {
+    position: fixed !important;
+    top: -9999px !important;
+}
+
+/* Card containers -- any st.container(key="card_...") gets this look via
+   Streamlit's auto-generated .st-key-card_* class, so no helper function is
+   needed in Python: just name the container's key card_<something>. */
+div[class*="st-key-card_"] {
+    background: var(--baptista-card);
+    border: 1px solid var(--baptista-border);
+    border-radius: 12px;
+    padding: 1.1rem 1.25rem;
+    box-shadow: 0 1px 2px rgba(28, 27, 24, 0.04);
+}
+
+/* A green-accented variant for grounded/positive cards (coaching feedback,
+   completed status). Give the container key a "_green" suffix, e.g.
+   card_feedback_green -> .st-key-card_feedback_green. */
+div[class*="st-key-card_feedback_green"],
+div[class*="_green"] {
+    border-color: var(--baptista-green);
+    background: #F2F8F5;
+}
+
+/* Sidebar surface tint. */
+section[data-testid="stSidebar"] {
+    background: var(--baptista-sidebar);
+}
+
+/* Status/category pills used in Blockers & Insights and the assigned-
+   scenario list. */
+.baptista-pill {
+    display: inline-block;
+    padding: 0.15rem 0.6rem;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.baptista-pill--pending { background: #EEECE6; color: #6B6355; }
+.baptista-pill--in_progress { background: #FBEAE6; color: var(--baptista-accent); }
+.baptista-pill--completed { background: #E7F3ED; color: var(--baptista-green); }
+.baptista-pill--overdue { background: #FBEAE6; color: #B3261E; }
+.baptista-pill--category { background: #EFEEF9; color: #4A4580; margin-right: 0.3rem; }

@@ -40,10 +40,32 @@ SW_STRINGS: dict[str, str] = {
     "nav.unassigned_submissions": "Mawasilisho Yasiyogawiwa",
     "nav.reported_blockers": "Vikwazo Vilivyoripotiwa",
     "nav.blocker_insights": "Uchambuzi wa Vikwazo",
+    "nav.blockers_insights": "Vikwazo na Uchambuzi",
     "nav.document_intake": "Uwekaji wa Hati",
     "nav.cue_guidelines": "Uliza kuhusu Miongozo ya CUE",
     "nav.create_training_scenario": "Unda Hali ya Mafunzo",
     "lang.toggle_label": "Lugha",
+
+    # -- Session Card + grouped nav (Warm Editorial Workspace trial, 2026-12-14) --
+    "session.title": "Kipindi",
+    "session.your_name": "Jina lako",
+    "session.your_role": "Jukumu lako",
+    "session.save": "Hifadhi",
+    "session.active_as": "Umeingia kama {name} · {role}",
+    "nav.group_learn": "JIFUNZE NA FANYA MAZOEZI",
+    "nav.group_facilitate": "WEZESHA NA SIMAMIA",
+
+    # -- Home page redesign (Warm Editorial Workspace trial) --
+    "home.greeting": "Habari, {name}",
+    "home.quick_actions_header": "Anza haraka",
+    "home.action_practice_scenario": "Fanya Mazoezi ya Hali",
+    "home.action_practicum_logbook": "Fungua Kumbukumbu ya Mafunzo",
+    "home.action_check_rules": "Angalia Kanuni za TIMEC na CUE",
+    "home.recent_activity_header": "Hali za Hivi Karibuni na Maendeleo",
+    "home.no_recent_activity": "Hakuna shughuli za hivi karibuni bado.",
+    "home.my_practicum_summary": "Muhtasari wangu wa Mafunzo kwa Vitendo",
+    "home.reported_blockers_rail": "Vikwazo Vilivyoripotiwa",
+    "home.sign_in_prompt": "Weka jina lako kwenye kadi ya Kipindi (kushoto) ili kuona maendeleo yako hapa.",
 
     # -- Home hero --
     "home.description": (
@@ -198,7 +220,8 @@ SW_STRINGS: dict[str, str] = {
     "ts.already_completed": "Umekamilisha hali hii. Hongera!",
     "ts.start_continue": "Anza / endelea",
     "ts.question_label": "Swali la {n} kati ya {total}",
-    "ts.feedback_header": "Maoni",
+    "ts.feedback_header": "Maoni ya Kufundisha Yaliyothibitishwa",
+    "ts.prompt_header": "Swali la Hali",
     "ts.feedback_unverified_warning": (
         "Rejeleo hapa halikuweza kuthibitishwa hata baada ya jaribio la pili -- lichukulie kama "
         "lisilothibitishwa na ukague tena kabla ya kulitegemea."
@@ -380,6 +403,25 @@ SW_STRINGS: dict[str, str] = {
     "blocker_insights.top_reporters": "Wanafunzi Waliotoa Ripoti Nyingi Zaidi",
     "blocker_insights.table_trainee_col": "Mwanafunzi",
     "blocker_insights.table_reports_col": "Ripoti",
+
+    # -- Blockers & Insights merged page (Warm Editorial Workspace trial, 2026-12-14) --
+    "blockers_insights.subheader": "Vikwazo na Uchambuzi",
+    "blockers_insights.caption": (
+        "Ishara za Holton/CIPP za Mchakato -- vikwazo vya kimazingira ambavyo wanafunzi wameripoti "
+        "(idadi ya wanafunzi darasani, rasilimali zinazokosekana, mzigo wa kazi, n.k.), kama mchoro "
+        "wa jumla na kama orodha ya kila ripoti."
+    ),
+    "blockers_insights.none": "Hakuna vikwazo vilivyoripotiwa bado.",
+    "blockers_insights.total_metric": "Jumla ya Vikwazo",
+    "blockers_insights.unique_trainees_metric": "Wanafunzi Waliotoa Ripoti",
+    "blockers_insights.top_theme_metric": "Mada Kuu",
+    "blockers_insights.by_category": "Kwa aina",
+    "blockers_insights.by_category_caption": (
+        "Kikwazo kimoja kinaweza kuwa na aina zaidi ya moja, hivyo jumla inaweza kuzidi idadi ya jumla."
+    ),
+    "blockers_insights.feed_header": "Orodha ya Vikwazo vya Wanafunzi",
+    "blockers_insights.search_placeholder": "Tafuta vikwazo kwa jina la mwanafunzi au maandishi",
+    "blockers_insights.filter_category": "Chuja kwa aina",
 
     # -- Practicum Logbook --
     "logbook.i_am_a": "Mimi ni...",
