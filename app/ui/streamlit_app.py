@@ -38,21 +38,37 @@ distinction). The subtotal/aggregate/annual score columns from the paper
 form are deliberately NOT shown here -- see migration 006's own note on why
 that formula isn't implemented.
 
-"Classroom Simulator" and "Practicum Logbook" (added 2026-12-04) are Module
-4 -- structurally different from Modules 1-3: there is no corpus or rubric
-to ground anything against here (the user confirmed, 2026-12-04, there's no
-fixed practicum assessment rubric or scenario bank to build from), so the
-simulator (app.authoring.classroom_simulator) runs the model strictly as an
-in-character roleplay partner during the scenario, then gives Socratic
-(question-based, never graded) feedback once a session ends -- never
-presented as an official TSC/TTC/DTE assessment. The starter scenarios
-offered are Claude-written illustrative prompts (simulation_scenarios.
-is_illustrative), not a sourced official document. The logbook
-(app.storage.practicum_store) is the async review container the project
-handoff describes: a trainee's entries (lesson-plan links, saved simulation
-transcripts, or general notes) with a threaded comment log a mentor reviews
-remotely and marks reviewed/needs-revision -- again no grading rubric behind
-that status, just a review-workflow state.
+"Training Simulator" (renamed 2026-12-14, formerly "Classroom Simulator")
+and "Practicum Logbook" (added 2026-12-04) are Module 4. The tab now holds
+TWO structurally different modes, chosen via a "Scenario" dropdown:
+
+  1. "Classroom simulator" -- the original freeform roleplay mode, unchanged.
+     There is no corpus or rubric to ground anything against here (the user
+     confirmed, 2026-12-04, there's no fixed practicum assessment rubric or
+     scenario bank to build from), so the simulator
+     (app.authoring.classroom_simulator) runs the model strictly as an
+     in-character roleplay partner during the scenario, then gives Socratic
+     (question-based, never graded) feedback once a session ends -- never
+     presented as an official TSC/TTC/DTE assessment. The starter scenarios
+     offered are Claude-written illustrative prompts (simulation_scenarios.
+     is_illustrative), not a sourced official document.
+  2. "Assigned scenario" (added 2026-12-14) -- a trainer-authored,
+     knowledge-base-grounded assessment (app.authoring.training_simulator,
+     migration 018), pushed to specific trainees ahead of a training event.
+     Unlike mode 1, EVERY question the AI poses and EVERY piece of feedback
+     it gives here IS grounded against the real governance/regulatory
+     corpus, scoped to whichever instrument(s) the trainer picked when
+     authoring the scenario -- see that module's own docstring. Authored and
+     pushed from the separate "Create Training Scenario" tab (secondary nav,
+     trainer-facing).
+
+The logbook (app.storage.practicum_store) is the async review container the
+project handoff describes: a trainee's entries (lesson-plan links, saved
+simulation transcripts, or general notes) with a threaded comment log a
+mentor reviews remotely and marks reviewed/needs-revision -- again no grading
+rubric behind that status, just a review-workflow state. (Only mode 1's
+transcripts save to the logbook for now -- an assigned-scenario attempt does
+not, out of scope for the 2026-12-14 request that added it.)
 
 Run with:  streamlit run app/ui/streamlit_app.py
 """
@@ -82,6 +98,15 @@ from app.authoring.tpad_coach import (
     flag_gaps,
     generate_micro_coaching,
 )
+from app.authoring.training_simulator import (
+    assign_scenario,
+    create_scenario,
+    get_or_start_question,
+    list_assigned_scenarios,
+    list_scenarios_by_trainer,
+    list_trainees,
+    submit_answer,
+)
 from app.config import load_config
 from app.evaluation.telemetry import (
     get_reported_blockers,
@@ -109,7 +134,7 @@ from app.retrieval.curriculum_retriever import (
     search_nodes_by_title,
     search_passages,
 )
-from app.retrieval.governance_retriever import get_provision_by_code, get_schedule_by_code
+from app.retrieval.governance_retriever import get_provision_by_code, get_schedule_by_code, list_instruments
 from app.retrieval.tpad_retriever import (
     add_evidence_note,
     get_or_create_appraisal_period,
@@ -433,12 +458,13 @@ def _render_simulation_transcript(session_detail: dict) -> None:
 # toggle it reads) exist yet, so each entry keeps its i18n KEY, not the
 # already-resolved text; the tab-routing `tab` value is untouched either way.
 _MAIN_NAV_ITEMS = [
-    ("nav.classroom_simulator", "Classroom Simulator", "Classroom Simulator"),
+    ("nav.training_simulator", "Training Simulator", "Training Simulator"),
     ("nav.practicum_logbook", "Practicum Logbook", "Practicum Logbook"),
     ("nav.timec_rules", "Ask about TIMEC rules", "Ask about TIMEC rules"),
     ("nav.cue_guidelines", "Ask about CUE guidelines", "Ask about CUE guidelines"),
 ]
 _SECONDARY_NAV_ITEMS = [
+    ("nav.create_training_scenario", "Create Training Scenario", "Create Training Scenario"),
     ("nav.unassigned_submissions", "Unassigned Submissions", "Unassigned Submissions"),
     ("nav.reported_blockers", "Reported Blockers", "Reported Blockers"),
     ("nav.blocker_insights", "Blocker Insights", "Blocker Insights"),
@@ -1159,12 +1185,13 @@ if selected == "TPAD Self-Assessment":
                     mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 )
 
-if selected == "Classroom Simulator":
-    st.subheader(_t("cs.subheader", "Classroom Simulator"))
-    st.caption(_t("cs.caption",
-        "Practice a roleplay scenario, then get reflective (Socratic) feedback -- never a score. "
-        "This is informal practice coaching, not an official TSC/TTC/DTE assessment. The starter "
-        "scenarios below are illustrative prompts written for this app, not a sourced official scenario bank."
+if selected == "Training Simulator":
+    st.subheader(_t("ts.subheader", "Training Simulator"))
+    st.caption(_t("ts.caption",
+        "Practice a roleplay scenario for reflective coaching, or work through a scenario your "
+        "trainer has assigned ahead of a training event. Every assigned-scenario question and "
+        "piece of feedback is grounded in the real knowledge base and checked before it's shown; "
+        "the classroom roleplay mode stays informal practice coaching, never a score."
     ))
 
     scol1, scol2 = st.columns(2)
@@ -1177,190 +1204,425 @@ if selected == "Classroom Simulator":
         with _cursor() as cur:
             st.session_state["sim_trainee_id"] = get_or_create_teacher(cur, sim_name, role=sim_role)
         st.session_state.pop("sim_session", None)
+        st.session_state.pop("ts_question", None)
+        st.session_state.pop("ts_feedback", None)
 
     sim_trainee_id = st.session_state.get("sim_trainee_id")
     if sim_trainee_id is None:
         st.info(_t("cs.enter_name_role", "Enter your name and role above to start a scenario."))
     else:
-        sim_session = st.session_state.get("sim_session")
+        _TS_CLASSROOM = "classroom"
+        _TS_ASSIGNED = "assigned"
+        ts_mode = st.selectbox(
+            _t("ts.scenario_type_label", "Scenario"),
+            [_TS_CLASSROOM, _TS_ASSIGNED], key="ts_mode",
+            format_func=lambda o: (
+                _t("ts.scenario_type_classroom", "Classroom simulator") if o == _TS_CLASSROOM
+                else _t("ts.scenario_type_assigned", "Assigned scenario")
+            ),
+        )
 
-        if sim_session is None:
-            with _cursor() as cur:
-                scenarios = list_scenarios(cur)
-            by_category: dict[str, list[dict]] = {}
-            for s in scenarios:
-                by_category.setdefault(s["category"], []).append(s)
+        if ts_mode == _TS_CLASSROOM:
 
-            st.markdown(f"##### {_t('cs.pick_scenario', 'Pick a scenario')}")
-            # _WRITE_OWN is a stable English sentinel used for comparisons below
-            # -- translated for DISPLAY only, via format_func, so the toggle
-            # doesn't break this logic the way baking the translated text
-            # straight into `options` would (scenario titles themselves, from
-            # the DB, are left untranslated either way -- out of scope here,
-            # same as the rest of the seeded scenario bank).
-            _WRITE_OWN = "(write my own scenario)"
-            options = [_WRITE_OWN]
-            option_to_scenario = {}
-            for category, items in by_category.items():
-                for s in items:
-                    label = f"[{category}] {s['title']}"
-                    options.append(label)
-                    option_to_scenario[label] = s
-            chosen = st.selectbox(
-                "Scenario", options, key="sim_scenario_choice",
-                format_func=lambda o: _t("cs.write_own_scenario", _WRITE_OWN) if o == _WRITE_OWN else o,
-            )
+            sim_session = st.session_state.get("sim_session")
 
-            sim_scenario_id = None
-            sim_custom_title = None
-            sim_custom_text = None
-            start_clicked = False
-            if chosen == _WRITE_OWN:
-                # Title and description are two separate fields: the title is just a short
-                # label for the session header and logbook entries (like the seeded
-                # scenarios' own title), while the description is the actual situation text
-                # sent to the roleplay character as its scenario setup. Both live inside one
-                # st.form with the submit button, so they're sent to the server together in
-                # a single request rather than as separate widget events that can race on
-                # click.
-                with st.form("sim_start_custom_form", clear_on_submit=False):
-                    sim_custom_title = st.text_input(
-                        _t("cs.scenario_title_label",
-                           "Scenario title (a short label, e.g. \"Learner caught copying homework\")"),
-                        key="sim_custom_title",
-                    )
-                    sim_custom_text = st.text_area(
-                        _t("cs.describe_situation", "Describe the situation (who's involved, what's happening)"),
-                        key="sim_custom_scenario",
-                    )
-                    start_clicked = st.form_submit_button(_t("cs.start_scenario", "Start scenario"), type="primary")
-            else:
-                scenario = option_to_scenario[chosen]
-                sim_scenario_id = scenario["id"]
-                st.info(scenario["scenario_setup"])
-                if scenario["is_illustrative"]:
-                    st.caption(_t("cs.illustrative_note", "Illustrative starter scenario, not an official document."))
-                start_clicked = st.button(_t("cs.start_scenario", "Start scenario"), type="primary", key="sim_start")
+            if sim_session is None:
+                with _cursor() as cur:
+                    scenarios = list_scenarios(cur)
+                by_category: dict[str, list[dict]] = {}
+                for s in scenarios:
+                    by_category.setdefault(s["category"], []).append(s)
 
-            if start_clicked:
-                if sim_scenario_id is None and not sim_custom_text:
-                    st.warning(_t("cs.pick_warn", "Pick a scenario or describe your own first."))
+                st.markdown(f"##### {_t('cs.pick_scenario', 'Pick a scenario')}")
+                # _WRITE_OWN is a stable English sentinel used for comparisons below
+                # -- translated for DISPLAY only, via format_func, so the toggle
+                # doesn't break this logic the way baking the translated text
+                # straight into `options` would (scenario titles themselves, from
+                # the DB, are left untranslated either way -- out of scope here,
+                # same as the rest of the seeded scenario bank).
+                _WRITE_OWN = "(write my own scenario)"
+                options = [_WRITE_OWN]
+                option_to_scenario = {}
+                for category, items in by_category.items():
+                    for s in items:
+                        label = f"[{category}] {s['title']}"
+                        options.append(label)
+                        option_to_scenario[label] = s
+                chosen = st.selectbox(
+                    "Scenario", options, key="sim_scenario_choice",
+                    format_func=lambda o: _t("cs.write_own_scenario", _WRITE_OWN) if o == _WRITE_OWN else o,
+                )
+
+                sim_scenario_id = None
+                sim_custom_title = None
+                sim_custom_text = None
+                start_clicked = False
+                if chosen == _WRITE_OWN:
+                    # Title and description are two separate fields: the title is just a short
+                    # label for the session header and logbook entries (like the seeded
+                    # scenarios' own title), while the description is the actual situation text
+                    # sent to the roleplay character as its scenario setup. Both live inside one
+                    # st.form with the submit button, so they're sent to the server together in
+                    # a single request rather than as separate widget events that can race on
+                    # click.
+                    with st.form("sim_start_custom_form", clear_on_submit=False):
+                        sim_custom_title = st.text_input(
+                            _t("cs.scenario_title_label",
+                               "Scenario title (a short label, e.g. \"Learner caught copying homework\")"),
+                            key="sim_custom_title",
+                        )
+                        sim_custom_text = st.text_area(
+                            _t("cs.describe_situation", "Describe the situation (who's involved, what's happening)"),
+                            key="sim_custom_scenario",
+                        )
+                        start_clicked = st.form_submit_button(_t("cs.start_scenario", "Start scenario"), type="primary")
                 else:
-                    try:
-                        with _cursor() as cur:
-                            gw = _get_gateway()
-                            result = start_session(
-                                cur, gw, sim_trainee_id,
-                                scenario_id=sim_scenario_id,
-                                custom_scenario_text=sim_custom_text or None,
-                                language=st.session_state["ui_language"],
-                            )
-                    except Exception as e:
-                        _friendly_gateway_error(e)
-                    else:
-                        st.session_state["sim_session"] = result
-                        st.session_state["sim_scenario_label"] = (
-                            chosen if chosen != _WRITE_OWN
-                            else (sim_custom_title or (sim_custom_text or "")[:60])
-                        )
-                        st.rerun()
-        else:
-            st.markdown(
-                f"##### {_t('cs.scenario_label_prefix', 'Scenario:')} "
-                f"{st.session_state.get('sim_scenario_label', '')}"
-            )
-            for turn in sim_session.transcript:
-                speaker = "assistant" if turn.role == "character" else "user"
-                with st.chat_message(speaker):
-                    st.write(turn.text)
+                    scenario = option_to_scenario[chosen]
+                    sim_scenario_id = scenario["id"]
+                    st.info(scenario["scenario_setup"])
+                    if scenario["is_illustrative"]:
+                        st.caption(_t("cs.illustrative_note", "Illustrative starter scenario, not an official document."))
+                    start_clicked = st.button(_t("cs.start_scenario", "Start scenario"), type="primary", key="sim_start")
 
-            if not sim_session.ended:
-                # Keyed on the turn count rather than a fixed key: each new turn gets a fresh,
-                # empty widget on the rerun below, so the box clears without writing to a
-                # widget's session_state key after it's already been instantiated (Streamlit
-                # forbids that -- see StreamlitWidgetAlreadyInstantiatedError).
-                sim_reply_key = f"sim_reply_text_{len(sim_session.transcript)}"
-                sim_reply = st.text_input(_t("cs.your_response", "Your response, in role as the teacher"),
-                                           key=sim_reply_key)
-                rcol1, rcol2 = st.columns(2)
-                with rcol1:
-                    if st.button(_t("cs.send", "Send"), key="sim_send") and sim_reply:
+                if start_clicked:
+                    if sim_scenario_id is None and not sim_custom_text:
+                        st.warning(_t("cs.pick_warn", "Pick a scenario or describe your own first."))
+                    else:
                         try:
                             with _cursor() as cur:
                                 gw = _get_gateway()
-                                result = continue_session(
-                                    cur, gw, sim_session.session_id, sim_reply,
+                                result = start_session(
+                                    cur, gw, sim_trainee_id,
+                                    scenario_id=sim_scenario_id,
+                                    custom_scenario_text=sim_custom_text or None,
                                     language=st.session_state["ui_language"],
                                 )
                         except Exception as e:
                             _friendly_gateway_error(e)
                         else:
                             st.session_state["sim_session"] = result
-                            st.rerun()
-                with rcol2:
-                    if st.button(_t("cs.end_scenario", "End scenario & get feedback"), key="sim_end"):
-                        try:
-                            with _cursor() as cur:
-                                gw = _get_gateway()
-                                result = end_session(
-                                    cur, gw, sim_session.session_id,
-                                    language=st.session_state["ui_language"],
-                                )
-                        except Exception as e:
-                            _friendly_gateway_error(e)
-                        else:
-                            st.session_state["sim_session"] = result
+                            st.session_state["sim_scenario_label"] = (
+                                chosen if chosen != _WRITE_OWN
+                                else (sim_custom_title or (sim_custom_text or "")[:60])
+                            )
                             st.rerun()
             else:
-                st.markdown(f"##### {_t('cs.reflective_feedback', 'Reflective feedback')}")
-                st.caption(_t("cs.reflective_caption",
-                              "Informal practice coaching -- not an official TSC/TTC/DTE assessment or score."))
-                st.info(sim_session.feedback_text)
+                st.markdown(
+                    f"##### {_t('cs.scenario_label_prefix', 'Scenario:')} "
+                    f"{st.session_state.get('sim_scenario_label', '')}"
+                )
+                for turn in sim_session.transcript:
+                    speaker = "assistant" if turn.role == "character" else "user"
+                    with st.chat_message(speaker):
+                        st.write(turn.text)
 
-                with st.expander(_t("cs.mentor_remarks_expander",
-                        "Mentor remarks (what will be shown if you save this to the logbook)")):
-                    st.caption(_t("cs.mentor_remarks_caption",
-                        "Informal practice-review notes, not a score or an official TSC/TTC/DTE assessment. "
-                        "Where it genuinely applies, a remark is backed by a real, verified citation from the "
-                        "Code of Regulations/Conduct corpus -- most scenarios won't have one, which is expected, "
-                        "not a gap."
-                    ))
-                    if sim_session.mentor_remarks:
-                        st.write(sim_session.mentor_remarks)
-                        if sim_session.mentor_remarks_citations:
-                            st.caption(_t("cs.mentor_remarks_citations_caption",
-                                          "Verified citations -- expand to read the clause word-for-word:"))
-                            _render_citation_clauses(sim_session.mentor_remarks_citations)
+                if not sim_session.ended:
+                    # Keyed on the turn count rather than a fixed key: each new turn gets a fresh,
+                    # empty widget on the rerun below, so the box clears without writing to a
+                    # widget's session_state key after it's already been instantiated (Streamlit
+                    # forbids that -- see StreamlitWidgetAlreadyInstantiatedError).
+                    sim_reply_key = f"sim_reply_text_{len(sim_session.transcript)}"
+                    sim_reply = st.text_input(_t("cs.your_response", "Your response, in role as the teacher"),
+                                               key=sim_reply_key)
+                    rcol1, rcol2 = st.columns(2)
+                    with rcol1:
+                        if st.button(_t("cs.send", "Send"), key="sim_send") and sim_reply:
+                            try:
+                                with _cursor() as cur:
+                                    gw = _get_gateway()
+                                    result = continue_session(
+                                        cur, gw, sim_session.session_id, sim_reply,
+                                        language=st.session_state["ui_language"],
+                                    )
+                            except Exception as e:
+                                _friendly_gateway_error(e)
+                            else:
+                                st.session_state["sim_session"] = result
+                                st.rerun()
+                    with rcol2:
+                        if st.button(_t("cs.end_scenario", "End scenario & get feedback"), key="sim_end"):
+                            try:
+                                with _cursor() as cur:
+                                    gw = _get_gateway()
+                                    result = end_session(
+                                        cur, gw, sim_session.session_id,
+                                        language=st.session_state["ui_language"],
+                                    )
+                            except Exception as e:
+                                _friendly_gateway_error(e)
+                            else:
+                                st.session_state["sim_session"] = result
+                                st.rerun()
+                else:
+                    st.markdown(f"##### {_t('cs.reflective_feedback', 'Reflective feedback')}")
+                    st.caption(_t("cs.reflective_caption",
+                                  "Informal practice coaching -- not an official TSC/TTC/DTE assessment or score."))
+                    st.info(sim_session.feedback_text)
+
+                    with st.expander(_t("cs.mentor_remarks_expander",
+                            "Mentor remarks (what will be shown if you save this to the logbook)")):
+                        st.caption(_t("cs.mentor_remarks_caption",
+                            "Informal practice-review notes, not a score or an official TSC/TTC/DTE assessment. "
+                            "Where it genuinely applies, a remark is backed by a real, verified citation from the "
+                            "Code of Regulations/Conduct corpus -- most scenarios won't have one, which is expected, "
+                            "not a gap."
+                        ))
+                        if sim_session.mentor_remarks:
+                            st.write(sim_session.mentor_remarks)
+                            if sim_session.mentor_remarks_citations:
+                                st.caption(_t("cs.mentor_remarks_citations_caption",
+                                              "Verified citations -- expand to read the clause word-for-word:"))
+                                _render_citation_clauses(sim_session.mentor_remarks_citations)
+                            else:
+                                st.caption(_t("cs.mentor_remarks_no_citations",
+                                              "No governance citations applied to this scenario."))
+                            if sim_session.mentor_remarks_grounded is False:
+                                st.warning(_t("cs.mentor_remarks_unverified_warning",
+                                    "A citation here could not be verified even after a retry -- treat this as "
+                                    "unverified and double-check before relying on it."
+                                ))
                         else:
-                            st.caption(_t("cs.mentor_remarks_no_citations",
-                                          "No governance citations applied to this scenario."))
-                        if sim_session.mentor_remarks_grounded is False:
-                            st.warning(_t("cs.mentor_remarks_unverified_warning",
-                                "A citation here could not be verified even after a retry -- treat this as "
-                                "unverified and double-check before relying on it."
-                            ))
-                    else:
-                        st.caption(_t("cs.mentor_remarks_not_generated", "Not generated."))
+                            st.caption(_t("cs.mentor_remarks_not_generated", "Not generated."))
 
-                lcol1, lcol2 = st.columns(2)
-                with lcol1:
-                    if st.button(_t("cs.save_to_logbook", "Save transcript to practicum logbook"),
-                                 key="sim_save_logbook"):
-                        with _cursor() as cur:
-                            _record_input_signal_if_first_entry(cur, sim_trainee_id)
-                            entry_id = create_logbook_entry(
-                                cur, trainee_id=sim_trainee_id, entry_type="simulation_transcript",
-                                title=f"Simulation: {st.session_state.get('sim_scenario_label', '')}",
-                                simulation_session_id=sim_session.session_id,
+                    lcol1, lcol2 = st.columns(2)
+                    with lcol1:
+                        if st.button(_t("cs.save_to_logbook", "Save transcript to practicum logbook"),
+                                     key="sim_save_logbook"):
+                            with _cursor() as cur:
+                                _record_input_signal_if_first_entry(cur, sim_trainee_id)
+                                entry_id = create_logbook_entry(
+                                    cur, trainee_id=sim_trainee_id, entry_type="simulation_transcript",
+                                    title=f"Simulation: {st.session_state.get('sim_scenario_label', '')}",
+                                    simulation_session_id=sim_session.session_id,
+                                )
+                            st.success(
+                                _t("cs.saved_to_logbook", "Saved to your practicum logbook (entry {entry_id}).")
+                                .format(entry_id=entry_id)
                             )
-                        st.success(
-                            _t("cs.saved_to_logbook", "Saved to your practicum logbook (entry {entry_id}).")
-                            .format(entry_id=entry_id)
-                        )
-                with lcol2:
-                    if st.button(_t("cs.start_new_scenario", "Start a new scenario"), key="sim_restart"):
-                        st.session_state.pop("sim_session", None)
-                        st.rerun()
+                    with lcol2:
+                        if st.button(_t("cs.start_new_scenario", "Start a new scenario"), key="sim_restart"):
+                            st.session_state.pop("sim_session", None)
+                            st.rerun()
+        else:
+            # "Assigned scenario" mode (added 2026-12-14) -- grounded quiz flow
+            # driven entirely by app.authoring.training_simulator. See that
+            # module's own docstring for the grounding/retry discipline behind
+            # every question and every piece of feedback shown here.
+            with _cursor() as cur:
+                ts_assigned = list_assigned_scenarios(cur, sim_trainee_id)
+
+            if not ts_assigned:
+                st.info(_t("ts.no_assigned_scenarios", "No scenarios have been assigned to you yet."))
+            else:
+                _TS_STATUS_LABELS = {
+                    "pending": _t("ts.status_pending", "Pending"),
+                    "in_progress": _t("ts.status_in_progress", "In progress"),
+                    "completed": _t("ts.status_completed", "Completed"),
+                    "overdue": _t("ts.status_overdue", "Overdue"),
+                }
+                _TS_STATUS_BADGES = {
+                    "pending": "⬜", "in_progress": "🟦", "completed": "✅", "overdue": "🟥",
+                }
+                ts_options = {
+                    f"{a['title']} — {_TS_STATUS_LABELS.get(a['display_status'], a['display_status'])}": a
+                    for a in ts_assigned
+                }
+                ts_chosen_label = st.selectbox(
+                    _t("ts.pick_assigned_scenario", "Pick an assigned scenario"),
+                    list(ts_options.keys()), key="ts_assigned_choice",
+                )
+                ts_chosen = ts_options[ts_chosen_label]
+                ts_assignment_id = ts_chosen["assignment_id"]
+
+                st.markdown(
+                    f"##### {_TS_STATUS_BADGES.get(ts_chosen['display_status'], '')} {ts_chosen['title']}"
+                )
+                st.write(ts_chosen["description"])
+                st.caption(
+                    _t("ts.scenario_meta", "Created {created} · Due {due} · Status: {status} · {n} question(s)")
+                    .format(
+                        created=ts_chosen["created_at"].date() if ts_chosen["created_at"] else "",
+                        due=ts_chosen["due_date"],
+                        status=_TS_STATUS_LABELS.get(ts_chosen["display_status"], ts_chosen["display_status"]),
+                        n=ts_chosen["num_questions"],
+                    )
+                )
+
+                if ts_chosen["status"] == "completed":
+                    st.success(_t("ts.already_completed", "You've completed this scenario. Nice work!"))
+                else:
+                    if st.button(_t("ts.start_continue", "Start / continue"), key="ts_start_continue"):
+                        try:
+                            with _cursor() as cur:
+                                gw = _get_gateway()
+                                ts_q = get_or_start_question(
+                                    cur, gw, ts_assignment_id, language=st.session_state["ui_language"],
+                                )
+                        except Exception as e:
+                            _friendly_gateway_error(e)
+                        else:
+                            st.session_state["ts_question"] = ts_q
+                            st.session_state.pop("ts_feedback", None)
+                            st.rerun()
+
+                    ts_question = st.session_state.get("ts_question")
+                    if ts_question is not None and ts_question.assignment_id == ts_assignment_id:
+                        if ts_question.completed:
+                            st.success(_t("ts.already_completed", "You've completed this scenario. Nice work!"))
+                        else:
+                            ts_feedback = st.session_state.get("ts_feedback")
+                            st.markdown(
+                                f"**{_t('ts.question_label', 'Question {n} of {total}').format(n=ts_question.question_number, total=ts_question.total_questions)}**"
+                            )
+                            st.info(ts_question.question_text)
+
+                            if ts_feedback is not None and ts_feedback["question_number"] == ts_question.question_number:
+                                ts_fb_result = ts_feedback["result"]
+                                st.markdown(f"##### {_t('ts.feedback_header', 'Feedback')}")
+                                if not ts_fb_result.grounded:
+                                    st.warning(_t("ts.feedback_unverified_warning",
+                                        "A citation here could not be verified even after a retry -- treat "
+                                        "this as unverified and double-check before relying on it."
+                                    ))
+                                st.write(ts_fb_result.feedback_text)
+                                if ts_fb_result.citations:
+                                    st.caption(_t("ts.verified_citations_caption",
+                                                  "Verified citations -- expand to read the clause word-for-word:"))
+                                    _render_citation_clauses(ts_fb_result.citations)
+                                if ts_fb_result.completed:
+                                    st.success(_t("ts.scenario_complete", "Scenario complete -- nice work!"))
+                                    if st.button(_t("ts.done", "Done"), key="ts_done"):
+                                        st.session_state.pop("ts_question", None)
+                                        st.session_state.pop("ts_feedback", None)
+                                        st.rerun()
+                                else:
+                                    if st.button(_t("ts.next_question", "Next question"), key="ts_next_question"):
+                                        st.session_state["ts_question"] = ts_fb_result.next_question
+                                        st.session_state.pop("ts_feedback", None)
+                                        st.rerun()
+                            else:
+                                ts_answer_key = f"ts_answer_{ts_assignment_id}_{ts_question.question_number}"
+                                ts_answer = st.text_area(_t("ts.your_answer", "Your answer"), key=ts_answer_key)
+                                if st.button(_t("ts.submit_answer", "Submit answer"), key="ts_submit_answer") and ts_answer:
+                                    try:
+                                        with _cursor() as cur:
+                                            gw = _get_gateway()
+                                            ts_result = submit_answer(
+                                                cur, gw, ts_assignment_id, ts_answer,
+                                                language=st.session_state["ui_language"],
+                                            )
+                                    except Exception as e:
+                                        _friendly_gateway_error(e)
+                                    else:
+                                        st.session_state["ts_feedback"] = {
+                                            "question_number": ts_question.question_number, "result": ts_result,
+                                        }
+                                        st.rerun()
+
+if selected == "Create Training Scenario":
+    # Trainer-facing authoring tab for the "Assigned scenario" mode above
+    # (app.authoring.training_simulator, migration 018). No real
+    # trainer/auth system yet -- same get_or_create_teacher() placeholder
+    # pattern as every other identity in this project -- and no security-
+    # group targeting yet either (per the user's 2026-12-14 decision,
+    # explicitly future work): a scenario is pushed to individually-picked
+    # existing trainees.
+    st.subheader(_t("tsa.subheader", "Create Training Scenario"))
+    st.caption(_t("tsa.caption",
+        "Author a knowledge-base-grounded scenario and push it to trainees ahead of a training "
+        "event. Every question the co-pilot asks is drawn only from the instrument(s) you pick "
+        "below, and checked against the real corpus before it's shown -- never invented."
+    ))
+
+    tsa_trainer_name = st.text_input(_t("tsa.your_name", "Your name (trainer)"), key="tsa_trainer_name")
+    if st.button(_t("tsa.set_trainer", "Set trainer"), key="tsa_set_trainer") and tsa_trainer_name:
+        with _cursor() as cur:
+            st.session_state["tsa_trainer_id"] = get_or_create_teacher(cur, tsa_trainer_name, role="trainer")
+
+    tsa_trainer_id = st.session_state.get("tsa_trainer_id")
+    if tsa_trainer_id is None:
+        st.info(_t("tsa.enter_name", "Enter your name above to create or review scenarios."))
+    else:
+        st.markdown(f"##### {_t('tsa.new_scenario_header', 'New scenario')}")
+        with st.form("tsa_create_form", clear_on_submit=True):
+            tsa_title = st.text_input(
+                _t("tsa.scenario_title", "Scenario / training objective title"), key="tsa_title",
+            )
+            tsa_description = st.text_area(
+                _t("tsa.description_goal", "Description and goal (what this scenario should assess, and why)"),
+                key="tsa_description",
+            )
+            with _cursor() as cur:
+                tsa_instruments = list_instruments(cur)
+            tsa_instrument_options = {
+                f"{i['full_title']} ({i['short_name']})"
+                + (f" -- {_t('tsa.not_in_force_flag', 'DRAFT, NOT YET IN FORCE')}" if not i["in_force"] else ""):
+                i["short_name"]
+                for i in tsa_instruments
+            }
+            tsa_chosen_instrument_labels = st.multiselect(
+                _t("tsa.kb_scope", "Knowledge-base scope (which ingested document(s) this scenario draws on)"),
+                list(tsa_instrument_options.keys()), key="tsa_instrument_labels",
+            )
+            tcol1, tcol2 = st.columns(2)
+            with tcol1:
+                tsa_num_questions = st.number_input(
+                    _t("tsa.num_questions", "Number of questions"),
+                    min_value=1, max_value=20, value=5, key="tsa_num_questions",
+                )
+            with tcol2:
+                tsa_due_date = st.date_input(_t("tsa.due_date", "Due date"), key="tsa_due_date")
+
+            with _cursor() as cur:
+                tsa_trainees = list_trainees(cur)
+            tsa_trainee_options = {f"{t['full_name']} ({t['role']})": t["id"] for t in tsa_trainees}
+            tsa_chosen_trainee_labels = st.multiselect(
+                _t("tsa.push_to", "Push to"), list(tsa_trainee_options.keys()), key="tsa_trainee_labels",
+            )
+            tsa_create_clicked = st.form_submit_button(
+                _t("tsa.create_and_push", "Create & push"), type="primary",
+            )
+
+        if tsa_create_clicked:
+            if not tsa_title or not tsa_description:
+                st.warning(_t("tsa.title_desc_warn", "Give the scenario a title and a description/goal first."))
+            elif not tsa_chosen_instrument_labels:
+                st.warning(_t("tsa.kb_scope_warn", "Pick at least one knowledge-base document to scope this to."))
+            elif not tsa_chosen_trainee_labels:
+                st.warning(_t("tsa.push_to_warn", "Pick at least one trainee to push this scenario to."))
+            else:
+                instrument_short_names = [tsa_instrument_options[label] for label in tsa_chosen_instrument_labels]
+                trainee_ids = [tsa_trainee_options[label] for label in tsa_chosen_trainee_labels]
+                with _cursor() as cur:
+                    tsa_scenario_id = create_scenario(
+                        cur, trainer_id=tsa_trainer_id, title=tsa_title, description=tsa_description,
+                        num_questions=int(tsa_num_questions), due_date=tsa_due_date,
+                        instrument_short_names=instrument_short_names,
+                    )
+                    assign_scenario(cur, tsa_scenario_id, trainee_ids)
+                st.success(
+                    _t("tsa.created_success", "Scenario created and pushed to {n} trainee(s).")
+                    .format(n=len(trainee_ids))
+                )
+
+        st.divider()
+        st.markdown(f"##### {_t('tsa.your_scenarios_header', 'Scenarios you have created')}")
+        with _cursor() as cur:
+            tsa_mine = list_scenarios_by_trainer(cur, tsa_trainer_id)
+        if not tsa_mine:
+            st.caption(_t("tsa.no_scenarios_yet", "You haven't created any scenarios yet."))
+        else:
+            for s in tsa_mine:
+                with st.container(border=True):
+                    st.markdown(f"**{s['title']}**")
+                    st.caption(s["description"])
+                    st.write(
+                        _t("tsa.scenario_summary",
+                           "Due {due} · {n} question(s) · completed by {completed}/{assigned} trainee(s)")
+                        .format(due=s["due_date"], n=s["num_questions"],
+                                completed=s["completed_count"], assigned=s["assigned_count"])
+                    )
+
 
 def _render_unassigned_mentor_gate() -> str | None:
     """Shared name-entry gate for the "Unassigned Submissions" and "Reported

@@ -34,7 +34,7 @@ Deliberately LEFT UNTRANSLATED, by design, not oversight:
 SW_STRINGS: dict[str, str] = {
     # -- sidebar nav + language toggle --
     "nav.home": "Nyumbani",
-    "nav.classroom_simulator": "Kiigizo cha Darasa",
+    "nav.training_simulator": "Kiigizo cha Mafunzo",
     "nav.practicum_logbook": "Kumbukumbu ya Mafunzo kwa Vitendo",
     "nav.timec_rules": "Uliza kuhusu Kanuni za TIMEC",
     "nav.unassigned_submissions": "Mawasilisho Yasiyogawiwa",
@@ -42,6 +42,7 @@ SW_STRINGS: dict[str, str] = {
     "nav.blocker_insights": "Uchambuzi wa Vikwazo",
     "nav.document_intake": "Uwekaji wa Hati",
     "nav.cue_guidelines": "Uliza kuhusu Miongozo ya CUE",
+    "nav.create_training_scenario": "Unda Hali ya Mafunzo",
     "lang.toggle_label": "Lugha",
 
     # -- Home hero --
@@ -52,14 +53,9 @@ SW_STRINGS: dict[str, str] = {
         "kuonyeshwa."
     ),
 
-    # -- Classroom Simulator (full widget-level coverage) --
-    "cs.subheader": "Kiigizo cha Darasa",
-    "cs.caption": (
-        "Fanya mazoezi ya hali ya kuigiza, kisha upate maoni ya kutafakari (kwa mtindo wa "
-        "Kisokrasia) -- si alama kamwe. Haya ni mafunzo ya vitendo yasiyo rasmi, si tathmini "
-        "rasmi ya TSC/TTC/DTE. Hali za mfano hapa chini ni mapendekezo ya kielelezo yaliyoandikwa "
-        "kwa ajili ya programu hii, si hifadhidata rasmi ya hali zilizothibitishwa."
-    ),
+    # -- Classroom Simulator roleplay mode (full widget-level coverage; now
+    # nested inside the renamed "Training Simulator" tab -- see ts.* below
+    # for the tab-level subheader/caption and the scenario-type dropdown) --
     "cs.your_name": "Jina lako",
     "cs.your_role": "Wadhifa wako",
     "cs.set_switch_trainee": "Weka / badilisha mwanafunzi",
@@ -175,6 +171,72 @@ SW_STRINGS: dict[str, str] = {
         "rasimu ya Kanuni za Jumla za Vyuo Vikuu, 2026 (bado hazijaanza kutumika)"
     ),
     "cue.citation_check": "Ukaguzi wa Rejeleo",
+
+    # -- Training Simulator tab shell + "Assigned scenario" mode (added
+    # 2026-12-14; the "Classroom simulator" mode nested inside the same tab
+    # keeps using the cs.* keys above) --
+    "ts.subheader": "Kiigizo cha Mafunzo",
+    "ts.caption": (
+        "Fanya mazoezi ya hali ya kuigiza kwa maoni ya kutafakari, au fanya hali aliyokupa "
+        "mkufunzi wako kabla ya tukio la mafunzo. Kila swali na maoni ya hali ulizopewa huwa na "
+        "uthibitisho kutoka hifadhidata halisi na huangaliwa kabla ya kuonyeshwa; hali ya kuigiza "
+        "darasani inabaki mafunzo ya vitendo yasiyo rasmi, si alama kamwe."
+    ),
+    "ts.scenario_type_label": "Hali",
+    "ts.scenario_type_classroom": "Kiigizo cha darasa",
+    "ts.scenario_type_assigned": "Hali uliyopewa",
+    "ts.no_assigned_scenarios": "Hujapewa hali yoyote bado.",
+    "ts.pick_assigned_scenario": "Chagua hali uliyopewa",
+    "ts.status_pending": "Inasubiri",
+    "ts.status_in_progress": "Inaendelea",
+    "ts.status_completed": "Imekamilika",
+    "ts.status_overdue": "Imechelewa",
+    "ts.scenario_meta": "Iliundwa {created} · Mwisho wake {due} · Hali: {status} · Maswali {n}",
+    "ts.already_completed": "Umekamilisha hali hii. Hongera!",
+    "ts.start_continue": "Anza / endelea",
+    "ts.question_label": "Swali la {n} kati ya {total}",
+    "ts.feedback_header": "Maoni",
+    "ts.feedback_unverified_warning": (
+        "Rejeleo hapa halikuweza kuthibitishwa hata baada ya jaribio la pili -- lichukulie kama "
+        "lisilothibitishwa na ukague tena kabla ya kulitegemea."
+    ),
+    "ts.verified_citations_caption": "Rejeleo zilizothibitishwa -- panua ili kusoma kifungu neno kwa neno:",
+    "ts.scenario_complete": "Hali imekamilika -- hongera!",
+    "ts.done": "Nimemaliza",
+    "ts.next_question": "Swali linalofuata",
+    "ts.your_answer": "Jibu lako",
+    "ts.submit_answer": "Tuma jibu",
+
+    # -- Create Training Scenario (trainer-facing authoring tab, added
+    # 2026-12-14) --
+    "tsa.subheader": "Unda Hali ya Mafunzo",
+    "tsa.caption": (
+        "Tengeneza hali yenye uthibitisho kutoka hifadhidata halisi kisha uipeleke kwa washiriki "
+        "kabla ya tukio la mafunzo. Kila swali linaloulizwa na msaidizi hutoka tu kwenye hati "
+        "ulizochagua hapa chini, na huangaliwa dhidi ya hifadhidata halisi kabla ya kuonyeshwa -- "
+        "kamwe halitungwi."
+    ),
+    "tsa.your_name": "Jina lako (mkufunzi)",
+    "tsa.set_trainer": "Weka mkufunzi",
+    "tsa.enter_name": "Weka jina lako hapo juu ili kuunda au kukagua hali.",
+    "tsa.new_scenario_header": "Hali mpya",
+    "tsa.scenario_title": "Kichwa cha hali / lengo la mafunzo",
+    "tsa.description_goal": "Maelezo na lengo (hali hii inapaswa kutathmini nini, na kwa nini)",
+    "tsa.not_in_force_flag": "RASIMU, BADO HAIJAANZA KUTUMIKA",
+    "tsa.kb_scope": "Wigo wa hifadhidata (hati gani ulizoziweka zinazotumika kwa hali hii)",
+    "tsa.num_questions": "Idadi ya maswali",
+    "tsa.due_date": "Tarehe ya mwisho",
+    "tsa.push_to": "Peleka kwa",
+    "tsa.create_and_push": "Unda na upeleke",
+    "tsa.title_desc_warn": "Weka kichwa cha hali na maelezo/lengo kwanza.",
+    "tsa.kb_scope_warn": "Chagua angalau hati moja ya hifadhidata kuwianisha hali hii.",
+    "tsa.push_to_warn": "Chagua angalau mshiriki mmoja wa kupeleka hali hii kwake.",
+    "tsa.created_success": "Hali imeundwa na kupelekwa kwa washiriki {n}.",
+    "tsa.your_scenarios_header": "Hali ulizounda",
+    "tsa.no_scenarios_yet": "Hujaunda hali yoyote bado.",
+    "tsa.scenario_summary": (
+        "Mwisho wake {due} · Maswali {n} · imekamilishwa na washiriki {completed}/{assigned}"
+    ),
 
     # -- Document Intake (full widget-level coverage) --
     "intake.subheader": "Uwekaji wa Hati",

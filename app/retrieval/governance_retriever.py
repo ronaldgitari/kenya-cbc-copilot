@@ -227,6 +227,26 @@ def search_passages(cur, query_text: str, *, top_k: int = 5,
     return passages
 
 
+def list_instruments(cur) -> list[dict]:
+    """Every ingested regulatory instrument, for a UI checklist -- added for
+    the training-scenario authoring tab (migration 018), where a trainer
+    picks which already-ingested instrument(s) a scenario's questions may be
+    grounded on. Returns short_name/full_title/citation/instrument_kind/
+    in_force so the UI can show a trainer which instrument is which (e.g.
+    flagging a draft/not-in-force one) without a second query."""
+    cur.execute(
+        "SELECT id, short_name, full_title, citation, instrument_kind, in_force "
+        "FROM regulatory_instruments ORDER BY full_title"
+    )
+    return [
+        {
+            "id": str(r[0]), "short_name": r[1], "full_title": r[2],
+            "citation": r[3], "instrument_kind": r[4], "in_force": r[5],
+        }
+        for r in cur.fetchall()
+    ]
+
+
 if __name__ == "__main__":
     import argparse
 
