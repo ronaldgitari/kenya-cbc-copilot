@@ -101,8 +101,11 @@ from app.authoring.tpad_coach import (
 from app.authoring.training_simulator import (
     assign_scenario,
     create_scenario,
+    get_assignment_transcript,
+    get_or_generate_summary,
     get_or_start_question,
     list_assigned_scenarios,
+    list_assignments_for_scenario,
     list_scenarios_by_trainer,
     list_trainees,
     submit_answer,
@@ -392,15 +395,82 @@ def _render_citation_clauses(codes: list[str]) -> None:
         flag_str = f"  ⚠️ {', '.join(flags)}" if flags else ""
         title = node.get("margin_title") or (f"{node.get('schedule_ordinal', '')} Schedule" if is_schedule else "")
         with st.expander(f"📖 {code} -- {title}{flag_str}"):
-            # source_page is never populated anywhere in the governance ingestion pipeline (confirmed --
-            # it's nullable and no loader sets it, for CORT either, not just CCE), so showing "p.None"
-            # would overstate precision this corpus doesn't actually have. Show the source document alone
-            # rather than a page number that was never real.
-            source_line = node.get("source_document", "")
+            # Exact "address" within the source document: the instrument's own full title (added
+            # 2026-12-14 -- see get_provision_by_code/get_schedule_by_code's own note), the Part/Chapter
+            # it falls under (regulations only -- schedules aren't grouped under a Part), and the
+            # regulation/schedule locator itself. source_page is never populated anywhere in the
+            # governance ingestion pipeline (confirmed -- it's nullable and no loader sets it, not for
+            # CORT/CCE, nor for the PDF-extracted UGR_2026/UGR_2014), so it's shown only on the rare
+            # chance it's ever backfilled, never faked. There is no line-level location tracked anywhere
+            # in this corpus at all -- not shown, rather than invented.
+            doc_name = node.get("instrument_full_title") or node.get("source_document", "")
+            locator_bits = [doc_name]
+            if not is_schedule and node.get("part_title"):
+                locator_bits.append(f"Part {node.get('part_number', '')}: {node['part_title']}".strip(": "))
+            if not is_schedule and node.get("regulation_number"):
+                locator_bits.append(f"Reg {node['regulation_number']}")
+            if is_schedule and node.get("schedule_ordinal"):
+                locator_bits.append(f"{node['schedule_ordinal']} Schedule")
             if node.get("source_page"):
-                source_line += f", p.{node['source_page']}"
-            st.caption(source_line)
+                locator_bits.append(f"p.{node['source_page']}")
+            st.caption(" · ".join(b for b in locator_bits if b))
             st.write(node["content_summary"] if is_schedule else node["full_text"])
+
+
+def _render_assignment_review(assignment_id: str) -> None:
+    """Shared by the trainee's "review my results" view and the trainer's
+    per-trainee review (both added 2026-12-14, see training_simulator's
+    module docstring) -- the full question-by-question history for one
+    trainee's attempt at an assigned scenario, plus the one shared grounded
+    performance summary (generated lazily on first view by EITHER party --
+    see training_simulator.get_or_generate_summary -- then cached, so a
+    second viewer sees the same thing rather than triggering a fresh
+    generation)."""
+    with _cursor() as cur:
+        transcript = get_assignment_transcript(cur, assignment_id)
+
+    if not transcript["responses"]:
+        st.caption(_t("ts.review_not_started", "Not started yet."))
+        return
+
+    for r in transcript["responses"]:
+        st.markdown(
+            f"**{_t('ts.question_label', 'Question {n} of {total}').format(n=r['question_number'], total=transcript['num_questions'])}**"
+        )
+        st.write(r["question_text"])
+        if r["trainee_answer"] is not None:
+            st.caption(_t("ts.your_answer", "Your answer"))
+            st.write(r["trainee_answer"])
+            if r["feedback_text"]:
+                st.caption(_t("ts.feedback_header", "Feedback"))
+                st.write(r["feedback_text"])
+                if r["feedback_citations"]:
+                    _render_citation_clauses(r["feedback_citations"])
+        else:
+            st.caption(_t("ts.review_question_unanswered", "Not answered yet."))
+        st.divider()
+
+    if transcript["status"] == "completed":
+        st.markdown(f"##### {_t('ts.summary_header', 'Performance summary & areas to improve')}")
+        try:
+            with _cursor() as cur:
+                gw = _get_gateway()
+                summary_text, summary_citations, summary_grounded = get_or_generate_summary(
+                    cur, gw, assignment_id, language=st.session_state["ui_language"],
+                )
+        except Exception as e:
+            _friendly_gateway_error(e)
+        else:
+            if not summary_grounded:
+                st.warning(_t("ts.feedback_unverified_warning",
+                    "A citation here could not be verified even after a retry -- treat this as "
+                    "unverified and double-check before relying on it."
+                ))
+            st.write(summary_text)
+            if summary_citations:
+                st.caption(_t("ts.verified_citations_caption",
+                              "Verified citations -- expand to read the clause word-for-word:"))
+                _render_citation_clauses(summary_citations)
 
 
 def _render_simulation_transcript(session_detail: dict) -> None:
@@ -1448,29 +1518,46 @@ if selected == "Training Simulator":
                     )
                 )
 
-                if ts_chosen["status"] == "completed":
-                    st.success(_t("ts.already_completed", "You've completed this scenario. Nice work!"))
-                else:
-                    if st.button(_t("ts.start_continue", "Start / continue"), key="ts_start_continue"):
-                        try:
-                            with _cursor() as cur:
-                                gw = _get_gateway()
-                                ts_q = get_or_start_question(
-                                    cur, gw, ts_assignment_id, language=st.session_state["ui_language"],
-                                )
-                        except Exception as e:
-                            _friendly_gateway_error(e)
-                        else:
-                            st.session_state["ts_question"] = ts_q
-                            st.session_state.pop("ts_feedback", None)
-                            st.rerun()
+                ts_question = st.session_state.get("ts_question")
+                ts_feedback = st.session_state.get("ts_feedback")
+                # Whether THIS rerun still has a live, in-progress question/feedback exchange for
+                # THIS assignment in session_state -- checked BEFORE branching on ts_chosen["status"]
+                # below. FIX (2026-12-14): submitting the LAST answer flips the assignment's DB status
+                # to 'completed' in the very same request that generated its feedback -- the previous
+                # version branched on ts_chosen["status"] first, so that final feedback (still sitting
+                # in session_state, about to be shown) was never reached; the rerun went straight to
+                # the bare "already completed" message instead. Checking has_live_session FIRST means
+                # that last feedback (and the summary generated alongside it, below) still gets shown
+                # before the assignment collapses to the plain "completed" view.
+                ts_has_live_session = ts_question is not None and ts_question.assignment_id == ts_assignment_id
 
-                    ts_question = st.session_state.get("ts_question")
-                    if ts_question is not None and ts_question.assignment_id == ts_assignment_id:
+                if ts_chosen["status"] == "completed" and not ts_has_live_session:
+                    st.success(_t("ts.already_completed", "You've completed this scenario. Nice work!"))
+                    if st.button(_t("ts.review_results", "Review your results"), key="ts_review_results"):
+                        st.session_state["ts_reviewing"] = ts_assignment_id
+                        st.rerun()
+                    if st.session_state.get("ts_reviewing") == ts_assignment_id:
+                        _render_assignment_review(ts_assignment_id)
+                else:
+                    if ts_chosen["status"] != "completed":
+                        if st.button(_t("ts.start_continue", "Start / continue"), key="ts_start_continue"):
+                            try:
+                                with _cursor() as cur:
+                                    gw = _get_gateway()
+                                    ts_q = get_or_start_question(
+                                        cur, gw, ts_assignment_id, language=st.session_state["ui_language"],
+                                    )
+                            except Exception as e:
+                                _friendly_gateway_error(e)
+                            else:
+                                st.session_state["ts_question"] = ts_q
+                                st.session_state.pop("ts_feedback", None)
+                                st.rerun()
+
+                    if ts_has_live_session:
                         if ts_question.completed:
                             st.success(_t("ts.already_completed", "You've completed this scenario. Nice work!"))
                         else:
-                            ts_feedback = st.session_state.get("ts_feedback")
                             st.markdown(
                                 f"**{_t('ts.question_label', 'Question {n} of {total}').format(n=ts_question.question_number, total=ts_question.total_questions)}**"
                             )
@@ -1478,24 +1565,32 @@ if selected == "Training Simulator":
 
                             if ts_feedback is not None and ts_feedback["question_number"] == ts_question.question_number:
                                 ts_fb_result = ts_feedback["result"]
-                                st.markdown(f"##### {_t('ts.feedback_header', 'Feedback')}")
-                                if not ts_fb_result.grounded:
-                                    st.warning(_t("ts.feedback_unverified_warning",
-                                        "A citation here could not be verified even after a retry -- treat "
-                                        "this as unverified and double-check before relying on it."
-                                    ))
-                                st.write(ts_fb_result.feedback_text)
-                                if ts_fb_result.citations:
-                                    st.caption(_t("ts.verified_citations_caption",
-                                                  "Verified citations -- expand to read the clause word-for-word:"))
-                                    _render_citation_clauses(ts_fb_result.citations)
                                 if ts_fb_result.completed:
+                                    # The last question's answer/feedback was already persisted by
+                                    # submit_answer() before this rerun -- rendered via the shared
+                                    # reviewer (full Q&A history + the grounded summary, generated here
+                                    # on this first view and cached for the trainer/any later visit)
+                                    # rather than re-displaying just this one question's feedback alone.
                                     st.success(_t("ts.scenario_complete", "Scenario complete -- nice work!"))
+                                    _render_assignment_review(ts_assignment_id)
                                     if st.button(_t("ts.done", "Done"), key="ts_done"):
                                         st.session_state.pop("ts_question", None)
                                         st.session_state.pop("ts_feedback", None)
+                                        st.session_state.pop("ts_reviewing", None)
                                         st.rerun()
                                 else:
+                                    st.markdown(f"##### {_t('ts.feedback_header', 'Feedback')}")
+                                    if not ts_fb_result.grounded:
+                                        st.warning(_t("ts.feedback_unverified_warning",
+                                            "A citation here could not be verified even after a retry -- "
+                                            "treat this as unverified and double-check before relying on it."
+                                        ))
+                                    st.write(ts_fb_result.feedback_text)
+                                    if ts_fb_result.citations:
+                                        st.caption(_t("ts.verified_citations_caption",
+                                                      "Verified citations -- expand to read the clause "
+                                                      "word-for-word:"))
+                                        _render_citation_clauses(ts_fb_result.citations)
                                     if st.button(_t("ts.next_question", "Next question"), key="ts_next_question"):
                                         st.session_state["ts_question"] = ts_fb_result.next_question
                                         st.session_state.pop("ts_feedback", None)
@@ -1622,6 +1717,26 @@ if selected == "Create Training Scenario":
                         .format(due=s["due_date"], n=s["num_questions"],
                                 completed=s["completed_count"], assigned=s["assigned_count"])
                     )
+
+                    # Per-trainee responses, feedback, and areas of improvement (added 2026-12-14,
+                    # per the user's request) -- same shared reviewer the trainee's own "review my
+                    # results" view uses (_render_assignment_review), so the trainer sees exactly
+                    # what the trainee sees, nothing separately embellished for either audience.
+                    with _cursor() as cur:
+                        tsa_assignments = list_assignments_for_scenario(cur, s["id"])
+                    if not tsa_assignments:
+                        st.caption(_t("tsa.not_pushed_yet", "Not pushed to anyone yet."))
+                    else:
+                        _TSA_STATUS_LABELS = {
+                            "pending": _t("ts.status_pending", "Pending"),
+                            "in_progress": _t("ts.status_in_progress", "In progress"),
+                            "completed": _t("ts.status_completed", "Completed"),
+                            "overdue": _t("ts.status_overdue", "Overdue"),
+                        }
+                        for a in tsa_assignments:
+                            status_label = _TSA_STATUS_LABELS.get(a["display_status"], a["display_status"])
+                            with st.expander(f"{a['trainee_name']} — {status_label}"):
+                                _render_assignment_review(a["assignment_id"])
 
 
 def _render_unassigned_mentor_gate() -> str | None:

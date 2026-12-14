@@ -206,6 +206,10 @@ SW_STRINGS: dict[str, str] = {
     "ts.next_question": "Swali linalofuata",
     "ts.your_answer": "Jibu lako",
     "ts.submit_answer": "Tuma jibu",
+    "ts.review_results": "Kagua matokeo yako",
+    "ts.review_not_started": "Bado haijaanza.",
+    "ts.review_question_unanswered": "Bado halijajibiwa.",
+    "ts.summary_header": "Muhtasari wa utendaji na maeneo ya kuboresha",
 
     # -- Create Training Scenario (trainer-facing authoring tab, added
     # 2026-12-14) --
@@ -234,6 +238,7 @@ SW_STRINGS: dict[str, str] = {
     "tsa.created_success": "Hali imeundwa na kupelekwa kwa washiriki {n}.",
     "tsa.your_scenarios_header": "Hali ulizounda",
     "tsa.no_scenarios_yet": "Hujaunda hali yoyote bado.",
+    "tsa.not_pushed_yet": "Bado haijapelekwa kwa mtu yeyote.",
     "tsa.scenario_summary": (
         "Mwisho wake {due} · Maswali {n} · imekamilishwa na washiriki {completed}/{assigned}"
     ),

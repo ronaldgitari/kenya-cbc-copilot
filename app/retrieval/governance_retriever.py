@@ -90,13 +90,24 @@ def get_provision_by_code(cur, citation_code: str) -> dict | None:
 
     If the row is superseded, also attaches `replacement_citation_code`
     (resolved from superseded_by_provision_id via get_citation_code_by_id) --
-    None if the row isn't superseded or has no replacement linked."""
-    cur.execute(f"SELECT {_PROVISION_COLUMNS} FROM regulatory_provisions WHERE citation_code = %s",
-                (citation_code,))
+    None if the row isn't superseded or has no replacement linked.
+
+    Also attaches `instrument_short_name`/`instrument_full_title` (added
+    2026-12-14 for the training-scenario citation display, which names the
+    source document, not just its code) -- purely additive, every existing
+    caller (check_grounding, the UI's _render_citation_clauses,
+    build_timec_checklist.py) only ever reads specific keys it already knew
+    about, so this doesn't change their behaviour."""
+    cur.execute(
+        f"SELECT {', '.join('p.' + c for c in _PROVISION_FIELD_NAMES)}, i.short_name, i.full_title "
+        f"FROM regulatory_provisions p JOIN regulatory_instruments i ON i.id = p.instrument_id "
+        f"WHERE p.citation_code = %s",
+        (citation_code,),
+    )
     row = cur.fetchone()
     if not row:
         return None
-    node = _row_to_dict(_PROVISION_FIELD_NAMES, row)
+    node = _row_to_dict(_PROVISION_FIELD_NAMES + ["instrument_short_name", "instrument_full_title"], row)
     node["replacement_citation_code"] = get_citation_code_by_id(cur, node.get("superseded_by_provision_id"))
     return node
 
@@ -108,13 +119,18 @@ def get_schedule_by_code(cur, citation_code: str) -> dict | None:
     `replacement_citation_code`, same as get_provision_by_code -- a
     schedule's superseded_by_provision_id points at a regulatory_provisions
     row (migration 005's clause-numbering note explains why), so the same
-    resolver works unchanged."""
-    cur.execute(f"SELECT {_SCHEDULE_COLUMNS} FROM regulatory_schedules WHERE citation_code = %s",
-                (citation_code,))
+    resolver works unchanged. Also attaches `instrument_short_name`/
+    `instrument_full_title` -- see get_provision_by_code's identical note."""
+    cur.execute(
+        f"SELECT {', '.join('s.' + c for c in _SCHEDULE_FIELD_NAMES)}, i.short_name, i.full_title "
+        f"FROM regulatory_schedules s JOIN regulatory_instruments i ON i.id = s.instrument_id "
+        f"WHERE s.citation_code = %s",
+        (citation_code,),
+    )
     row = cur.fetchone()
     if not row:
         return None
-    node = _row_to_dict(_SCHEDULE_FIELD_NAMES, row)
+    node = _row_to_dict(_SCHEDULE_FIELD_NAMES + ["instrument_short_name", "instrument_full_title"], row)
     node["replacement_citation_code"] = get_citation_code_by_id(cur, node.get("superseded_by_provision_id"))
     return node
 

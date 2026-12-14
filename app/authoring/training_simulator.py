@@ -39,6 +39,21 @@ deliberately dialled back further here.
 
 "Overdue" is never stored -- see migration 018's own note on why it's
 computed in application code (_assignment_status_label below) instead.
+
+PERFORMANCE SUMMARY (migration 019, added 2026-12-14): once an assignment
+is completed, both the trainer and the trainee can see the SAME grounded
+synthesis -- overall how the trainee did, and specific areas to work on --
+generated once (lazily, on first view by either party -- see
+get_or_generate_summary) and cached on training_scenario_assignments rather
+than regenerated every time someone opens it. Mirrors
+classroom_simulator.generate_mentor_remarks()'s own grounding discipline
+(require_at_least_one=False -- a scenario where every answer was already
+spot-on may legitimately need no new citation beyond what each per-question
+feedback already cited), but unlike that module's two-audience split
+(ungrounded trainee feedback vs. grounded mentor remarks), THIS summary is
+grounded for both audiences -- there is no separate, lower-trust version for
+the trainee, since the whole point of this module (unlike the roleplay
+simulator) is that nothing shown to either party is left ungrounded.
 """
 import sys
 from dataclasses import dataclass, field
@@ -107,6 +122,62 @@ not a final judgement.
 
 Governance excerpts:
 {context_block}
+"""
+
+# Shown to BOTH the trainer and the trainee once a scenario is completed --
+# see module docstring on why this (unlike classroom_simulator's mentor
+# remarks) has no separate, lower-trust version for either audience.
+_SUMMARY_SYSTEM_PROMPT = """You are writing a short performance summary after someone finished a training \
+scenario made up of several questions. This will be read by BOTH the trainer AND the trainee themselves -- \
+write in clear, plain, everyday language with NO jargon, legal phrasing, or unexplained abbreviations, and \
+keep it respectful and constructive (the trainee reads this too).
+
+Training objective: {title}
+What this training was about: {description}
+
+Here is the full attempt -- every question asked, what they answered, and the feedback already given on each:
+{transcript_text}
+
+You are given REAL excerpts from the organization's own governance/regulatory documents this scenario was \
+scoped to. Base anything you cite ONLY on these excerpts.
+
+Rules, strictly:
+1. Write a short overall summary (1-2 sentences) of how they did, then 2-4 specific, concrete areas to work \
+on with them -- or, if they answered everything well, say so plainly and name what they clearly understood \
+well instead of inventing a weakness.
+2. Whenever a remark connects to one of the governance excerpts below, cite its code EXACTLY as given, \
+inline, in this literal format: a code like {example_code}.
+3. Never invent a code, and never cite a code that isn't in the excerpts below. If a remark doesn't connect \
+to any excerpt, that's fine -- give it as general reasoning with no citation, rather than forcing one.
+4. If an excerpt is marked [SUPERSEDED], do not present it as current -- say so if you must mention it.
+5. This is coaching, not a score or a pass/fail verdict -- never present it as one.
+
+Governance excerpts:
+{context_block}
+"""
+
+# Used when retrieval found nothing relevant at all -- same reasoning as
+# classroom_simulator._MENTOR_REMARKS_NO_EXCERPTS_PROMPT (shouldn't really
+# happen here, since the scenario was scoped to instruments that DID ground
+# every question/feedback already, but kept as an honest fallback rather
+# than handing the model a citation-shaped template with nothing to fill it
+# from).
+_SUMMARY_NO_EXCERPTS_PROMPT = """You are writing a short performance summary after someone finished a \
+training scenario made up of several questions. This will be read by BOTH the trainer AND the trainee \
+themselves -- write in clear, plain, everyday language, and keep it respectful and constructive.
+
+Training objective: {title}
+What this training was about: {description}
+
+Here is the full attempt -- every question asked, what they answered, and the feedback already given on each:
+{transcript_text}
+
+Rules, strictly:
+1. Write a short overall summary (1-2 sentences) of how they did, then 2-4 specific, concrete areas to work \
+on with them, based on the attempt above -- or, if they answered everything well, say so plainly.
+2. Do NOT reference, name, or invent any citation code or regulation -- there is nothing real to cite here, \
+so don't manufacture something that looks like one.
+3. This is coaching, not a score or a pass/fail verdict -- never present it as one.
 """
 
 
@@ -537,4 +608,164 @@ def submit_answer(cur, gateway: ModelGateway, assignment_id: str, answer_text: s
             total_questions=assignment["num_questions"], question_text=next_text,
             citations=next_citations, grounded=next_grounded,
         ),
+    )
+
+
+def list_assignments_for_scenario(cur, scenario_id: str) -> list[dict]:
+    """For the trainer's own scenario-review view -- every trainee this
+    scenario was pushed to, with their status, so a trainer can see at a
+    glance who still needs a nudge before opening anyone's own transcript."""
+    cur.execute(
+        """
+        SELECT a.id, u.full_name, a.status, a.started_at, a.completed_at, s.due_date
+        FROM training_scenario_assignments a
+        JOIN users u ON u.id = a.trainee_id
+        JOIN training_scenarios s ON s.id = a.scenario_id
+        WHERE a.scenario_id = %s
+        ORDER BY u.full_name
+        """,
+        (scenario_id,),
+    )
+    rows = []
+    for assignment_id, full_name, status, started_at, completed_at, due_date in cur.fetchall():
+        rows.append({
+            "assignment_id": str(assignment_id), "trainee_name": full_name, "status": status,
+            "display_status": _assignment_status_label(status, due_date),
+            "started_at": started_at, "completed_at": completed_at,
+        })
+    return rows
+
+
+def get_assignment_transcript(cur, assignment_id: str) -> dict:
+    """The full Q&A + feedback history for one trainee's attempt, for
+    BOTH the trainer's review view and the trainee's own "review my
+    results" view (same data, same trust level -- see module docstring).
+    Does NOT generate the summary -- see get_or_generate_summary() for
+    that; this is a pure read."""
+    assignment = _load_assignment(cur, assignment_id)
+    cur.execute(
+        "SELECT a.status, a.started_at, a.completed_at, a.summary_text, a.summary_citations, "
+        "a.summary_grounded, u.full_name "
+        "FROM training_scenario_assignments a JOIN users u ON u.id = a.trainee_id WHERE a.id = %s",
+        (assignment_id,),
+    )
+    status, started_at, completed_at, summary_text, summary_citations, summary_grounded, trainee_name = \
+        cur.fetchone()
+    cur.execute(
+        "SELECT question_number, question_text, question_citations, trainee_answer, "
+        "feedback_text, feedback_citations, feedback_grounded "
+        "FROM training_scenario_responses WHERE assignment_id = %s ORDER BY question_number",
+        (assignment_id,),
+    )
+    responses = [
+        {
+            "question_number": r[0], "question_text": r[1], "question_citations": r[2] or [],
+            "trainee_answer": r[3], "feedback_text": r[4], "feedback_citations": r[5] or [],
+            "feedback_grounded": r[6],
+        }
+        for r in cur.fetchall()
+    ]
+    return {
+        "assignment_id": assignment_id, "trainee_name": trainee_name, "status": status,
+        "started_at": started_at, "completed_at": completed_at, "title": assignment["title"],
+        "description": assignment["description"], "num_questions": assignment["num_questions"],
+        "responses": responses, "summary_text": summary_text, "summary_citations": summary_citations or [],
+        "summary_grounded": summary_grounded,
+    }
+
+
+def _format_attempt_transcript(responses: list[dict]) -> str:
+    blocks = []
+    for r in responses:
+        blocks.append(
+            f"Q{r['question_number']}: {r['question_text']}\n"
+            f"Their answer: {r['trainee_answer']}\n"
+            f"Feedback already given: {r['feedback_text']}"
+        )
+    return "\n\n".join(blocks)
+
+
+def get_or_generate_summary(cur, gateway: ModelGateway, assignment_id: str, *, top_k: int = 8,
+                             max_attempts: int = 2, language: str = "en") -> tuple[str, list[str], bool]:
+    """Returns the cached performance summary for a COMPLETED assignment,
+    generating and caching it on first call if none exists yet. Always
+    stores/grounds the English text (see module docstring); `language="sw"`
+    only translates the cached text for display each time, same
+    translate-after-grounding pattern as everywhere else.
+
+    Raises ValueError if the assignment isn't completed yet -- there's
+    nothing to summarize before every question has an answer."""
+    transcript = get_assignment_transcript(cur, assignment_id)
+    if transcript["status"] != "completed":
+        raise ValueError(f"Assignment {assignment_id!r} is not completed yet -- no summary to generate.")
+
+    if transcript["summary_text"]:
+        summary_text = transcript["summary_text"]
+        if language == "sw":
+            summary_text = translate_to_kiswahili(gateway, summary_text)
+        return summary_text, transcript["summary_citations"], bool(transcript["summary_grounded"])
+
+    assignment = _load_assignment(cur, assignment_id)
+    transcript_text = _format_attempt_transcript(transcript["responses"])
+    query_text = f"{assignment['title']}\n\n{assignment['description']}\n\n{transcript_text}"
+    passages = _retrieve_scoped_passages(cur, query_text, assignment["instrument_short_names"], top_k=top_k)
+
+    title_r = redact(assignment["title"])
+    description_r = redact(assignment["description"])
+    transcript_text_r = redact(transcript_text)
+
+    if not passages:
+        prompt = _SUMMARY_NO_EXCERPTS_PROMPT.format(
+            title=title_r, description=description_r, transcript_text=transcript_text_r,
+        )
+        response = gateway.complete(prompt, "Write the performance summary now.")
+        summary_text = response.text.strip()
+        grounding_result = check_grounding(cur, summary_text, require_at_least_one=False, allow_superseded=False)
+        _save_summary(cur, assignment_id, summary_text, grounding_result.verified_codes, grounding_result.ok)
+        if language == "sw" and summary_text:
+            summary_text = translate_to_kiswahili(gateway, summary_text)
+        return summary_text, grounding_result.verified_codes, grounding_result.ok
+
+    retrieved_codes = [p["citation_code"] for p in passages]
+    context_block = _build_context_block(passages)
+    example_code = retrieved_codes[0]
+    system_prompt = _SUMMARY_SYSTEM_PROMPT.format(
+        example_code=example_code, title=title_r, description=description_r,
+        transcript_text=transcript_text_r, context_block=context_block,
+    )
+    user_prompt = "Write the performance summary now."
+
+    grounding_result: GroundingResult | None = None
+    summary_text = ""
+    for attempt in range(1, max_attempts + 1):
+        response = gateway.complete(system_prompt, user_prompt)
+        summary_text = response.text.strip()
+        grounding_result = check_grounding(cur, summary_text, require_at_least_one=False, allow_superseded=False)
+        if grounding_result.ok:
+            break
+        if attempt < max_attempts:
+            fabricated = grounding_result.fabricated_codes
+            correction_parts = []
+            if fabricated:
+                correction_parts.append(f"it cited code(s) {fabricated} which do NOT exist")
+            correction = (
+                f"Your previous summary was rejected: {'; '.join(correction_parts)}. "
+                f"Only these codes are valid: {retrieved_codes}. Rewrite it using only those (or none at "
+                f"all, if truly none apply), in the exact format {example_code}."
+            )
+            user_prompt = f"Write the performance summary now.\n\n[System correction]: {correction}"
+
+    _save_summary(cur, assignment_id, summary_text, grounding_result.verified_codes, grounding_result.ok)
+
+    if language == "sw" and summary_text:
+        summary_text = translate_to_kiswahili(gateway, summary_text)
+
+    return summary_text, grounding_result.verified_codes, grounding_result.ok
+
+
+def _save_summary(cur, assignment_id: str, summary_text: str, citations: list[str], grounded: bool) -> None:
+    cur.execute(
+        "UPDATE training_scenario_assignments SET summary_text = %s, summary_citations = %s, "
+        "summary_grounded = %s WHERE id = %s",
+        (summary_text, Json(citations), grounded, assignment_id),
     )
